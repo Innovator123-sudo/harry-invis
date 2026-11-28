@@ -156,21 +156,75 @@ export function findLargestBlob(mask, w, h, minPixels, visitedBuf, stackBuf, com
   return { count: bestCount, indices: bestIndices };
 }
 
+/**
+ * Returns true if the HSV pixel falls in the skin hue range.
+ * Skin: hues 0-32° and 330-360°, with enough saturation & brightness.
+ */
+function isSkinHue(hsv) {
+  if (hsv.s < 0.18 || hsv.v < 0.22) return false;
+  return hsv.h <= 32 || hsv.h >= 330;
+}
+
 export function detectNovelClothBlob(workData, fgMask, skinHairMask, userProfile, buffers, w, h) {
   const data = workData.data;
   const n = w * h;
   const { novelMask, morphA, morphB, visitedBuf, stackBuf, compBuf } = buffers;
 
+  // HEAD-ZONE exclusion: top 25% of frame
+  const headZoneRows = Math.round(h * 0.25);
+
   for (let i = 0, o = 0; i < n; i++, o += 4) {
+    // Exclude background pixels
     if (fgMask[i] !== 255) { novelMask[i] = 0; continue; }
+    // Exclude MediaPipe-detected skin/hair
     if (skinHairMask && skinHairMask[i] > 135) { novelMask[i] = 0; continue; }
-    const hsv = rgbToHsv(data[o], data[o + 1], data[o + 2]);
+    // Exclude head zone (top 25%) — cloak is held in hands, not on the head during detection
+    const row = (i / w) | 0;
+    if (row < headZoneRows) { novelMask[i] = 0; continue; }
+    const r = data[o], g = data[o + 1], b = data[o + 2];
+    const hsv = rgbToHsv(r, g, b);
+    // Exclude skin hue range — never key on bare skin
+    if (isSkinHue(hsv)) { novelMask[i] = 0; continue; }
     novelMask[i] = userProfile.matchesUser(hsv) ? 0 : 255;
   }
 
   erode3(novelMask, morphA, w, h);
   dilate3(morphA, morphB, w, h);
-  return findLargestBlob(morphB, w, h, Math.max(24, Math.round(n * 0.015)), visitedBuf, stackBuf, compBuf);
+
+  // Fix 2: raise minimum blob area — require at least 4% of work pixels
+  const minPixels = Math.max(80, Math.round(n * 0.04));
+  const blob = findLargestBlob(morphB, w, h, minPixels, visitedBuf, stackBuf, compBuf);
+
+  // Fix 1 (spatial): reject blob if its centroid is in the top 40% of frame
+  // (a held cloak must appear in the lower 60% of the frame at detection time)
+  if (blob.count > 0 && blob.indices) {
+    let sumRow = 0;
+    const step = Math.max(1, Math.floor(blob.indices.length / 120));
+    let samples = 0;
+    for (let k = 0; k < blob.indices.length; k += step) {
+      sumRow += (blob.indices[k] / w) | 0;
+      samples++;
+    }
+    const centroidRow = sumRow / samples;
+    const centroidFrac = centroidRow / h;
+    // Reject if centroid is in top 40% — user just standing there, not holding cloth
+    if (centroidFrac < 0.40) {
+      return { count: 0, indices: null };
+    }
+    // Reject if blob spans > 70% frame width uniformly (more likely a torso/background, not a held object)
+    let minCol = w, maxCol = 0;
+    for (let k = 0; k < blob.indices.length; k += step) {
+      const col = blob.indices[k] % w;
+      if (col < minCol) minCol = col;
+      if (col > maxCol) maxCol = col;
+    }
+    const colSpanFrac = (maxCol - minCol) / w;
+    if (colSpanFrac > 0.72) {
+      return { count: 0, indices: null };
+    }
+  }
+
+  return blob;
 }
 
 /**
@@ -190,10 +244,10 @@ export function autoTuneClothTolerance(clothProfile, bgWorkData, indices, baseTo
     samples++;
   }
   const avgSep = samples > 0 ? minDistSum / samples : 30;
-  /* High separation lets us safely tolerate deep shadows & folds over head/body */
-  if (avgSep > 38) return clamp(baseTolerance + 0.2, 0.9, 1.38);
-  if (avgSep < 18) return clamp(baseTolerance - 0.12, 0.82, 1.12);
-  return baseTolerance;
+  /* High separation: allow some extra tolerance for shadows, but cap at 1.18 to avoid over-matching skin */
+  if (avgSep > 38) return clamp(baseTolerance + 0.15, 0.9, 1.18);
+  if (avgSep < 18) return clamp(baseTolerance - 0.12, 0.82, 1.08);
+  return clamp(baseTolerance, 0.82, 1.18);
 }
 
 export function buildClothMask(workData, clothProfile, fgMask, skinHairMask, binaryMask, w, h, tolerance) {

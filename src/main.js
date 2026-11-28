@@ -22,7 +22,7 @@ import { PerformanceMonitor } from "./utils/performance.js";
 import { VoiceGuide } from "./utils/voiceGuide.js";
 
 const THEME_KEY = "veilcast.theme.v2";
-const USER_SCAN_FRAMES = 8;
+const USER_SCAN_FRAMES = 16;
 
 const ST = Object.freeze({
   IDLE: "IDLE",
@@ -112,6 +112,7 @@ let bgPersonAlertAt = 0;
 let userStableStart = 0;
 let userCaptureCount = 0;
 let clothStableStart = 0;
+let clothPrevCentroid = null; // { row, col } for drift guard
 let lastMotion = 1;
 let fgCoverage = 0;
 let clothCoverage = 0;
@@ -301,30 +302,31 @@ function transitionTo(next) {
     }
   } else if (next === ST.WAIT_CLOTH) {
     clothStableStart = 0;
+    clothPrevCentroid = null;
     countdown.cancel();
     el.hudStageBadge.textContent = "STAGE 03 · SHOW CLOTH";
     el.hudStageBadge.className = "hud-badge accent";
-    el.bannerTitle.textContent = "Bring a cloth into your hand";
-    el.bannerDesc.textContent = "Hold up any cloth to start the 3-second invisibility timer automatically.";
+    el.bannerTitle.textContent = "Bring your invisibility cloak into view";
+    el.bannerDesc.textContent = "Hold up a colored cloak (not skin) in front of the camera to start the 3-second invisibility timer.";
     el.bannerTimerTag.textContent = "STEP 3/3";
     setStepStatus(el.pStep1, "done", el.pStep1Desc, "Background cached in memory", el.pStep1Tag, "Cached");
     setStepStatus(el.pStep2, "done", el.pStep2Desc, "Body & clothes saved", el.pStep2Tag, "Saved");
-    setStepStatus(el.pStep3, "active", el.pStep3Desc, "Bring cloth into hand…", el.pStep3Tag, "Waiting");
+    setStepStatus(el.pStep3, "active", el.pStep3Desc, "Hold up your cloak…", el.pStep3Tag, "Waiting");
 
-    voice.speak("Body scan complete. Now bring a cloth into your hand to make it your invisibility cloth.", { force: true });
-    announce("Body scan complete. Bring a cloth into your hand.");
+    voice.speak("Body scan complete. Now hold up your cloak — a colored cloth — in front of the camera to activate the invisibility effect.", { force: true });
+    announce("Body scan complete. Hold up your cloak in front of the camera.");
   } else if (next === ST.CLOTH_TIMER) {
     countdown.start(performance.now());
     setRing(0, "3", "Turning Invisible");
     el.hudStageBadge.textContent = "STAGE 03 · 3S TIMER";
     el.hudStageBadge.className = "hud-badge accent";
-    el.bannerTitle.textContent = "Cloth detected — holding 3-second timer";
-    el.bannerDesc.textContent = "Keep the cloth in view to activate invisibility.";
+    el.bannerTitle.textContent = "Cloak detected — holding 3-second timer";
+    el.bannerDesc.textContent = "Keep the cloak in view to activate invisibility.";
     el.bannerTimerTag.textContent = "3.0s";
     setStepStatus(el.pStep3, "active", el.pStep3Desc, "3-second timer active…", el.pStep3Tag, "3.0s");
 
-    voice.speak("Cloth detected. Turning invisible in three seconds.", { force: true });
-    announce("Cloth detected. Starting 3-second countdown.");
+    voice.speak("Cloak detected. Turning invisible in three seconds.", { force: true });
+    announce("Cloak detected. Starting 3-second countdown.");
   } else if (next === ST.INVISIBLE) {
     el.hudStageBadge.textContent = autoCfg.bypass ? "CLOAK PAUSED" : "CLOAK ACTIVE";
     el.hudStageBadge.className = autoCfg.bypass ? "hud-badge" : "hud-badge ok";
@@ -559,21 +561,59 @@ function processFrame(now) {
   else if (state === ST.WAIT_CLOTH) {
     const blob = detectNovelClothBlob(workData, b.fgMask, b.skinHairMask, userProfile, b, w, h);
     const areaPct = (blob.count / (w * h)) * 100;
-    setMeter("Cloth in Hand Signal", clamp(areaPct * 35, 0, 100), areaPct >= 1.5 ? "ok" : "accent");
+    setMeter("Cloak in Hand Signal", clamp(areaPct * 35, 0, 100), areaPct >= 1.5 ? "ok" : "accent");
 
     if (blob.count > 0 && blob.indices) {
+      // Compute blob centroid for drift check
+      let sumRow = 0, sumCol = 0;
+      const step = Math.max(1, Math.floor(blob.indices.length / 100));
+      let samples = 0;
+      for (let k = 0; k < blob.indices.length; k += step) {
+        sumRow += (blob.indices[k] / w) | 0;
+        sumCol += blob.indices[k] % w;
+        samples++;
+      }
+      const cRow = sumRow / samples;
+      const cCol = sumCol / samples;
+
+      // Reset timer if blob has drifted too much between frames (not a steadily-held cloak)
+      const driftThresh = w * 0.18;
+      if (clothPrevCentroid &&
+          (Math.abs(cRow - clothPrevCentroid.row) > driftThresh ||
+           Math.abs(cCol - clothPrevCentroid.col) > driftThresh)) {
+        clothStableStart = 0;
+      }
+      clothPrevCentroid = { row: cRow, col: cCol };
+
       if (clothStableStart === 0) clothStableStart = now;
-      if (now - clothStableStart >= 360) {
+
+      // Fix 4: raise stability requirement to 1200ms
+      if (now - clothStableStart >= 1200) {
         const prof = sampleRegionProfile(workData, blob.indices, "auto");
         if (prof) {
-          /* Automatically adapt cloth tolerance based on separation from background */
-          autoCfg.tolerance = autoTuneClothTolerance(prof, bgManager.bgWorkData, blob.indices, bgManager.envConfig.tolerance);
-          lockClothProfile(prof);
-          transitionTo(ST.CLOTH_TIMER);
+          // Fix 5: reject if the sampled color is in the skin hue range
+          const isSkinProfile = (
+            prof.mode === "CHROMA" &&
+            ((prof.h <= 32 || prof.h >= 330)) &&
+            prof.sMin < 0.35
+          );
+          if (isSkinProfile) {
+            // Looks like skin — reset and warn user
+            clothStableStart = 0;
+            clothPrevCentroid = null;
+            voice.speak("That looks like skin. Please hold up a colored cloak.", { force: true });
+            toast("Detected skin, not a cloak. Hold up a colored cloak.", "err");
+          } else {
+            /* Automatically adapt cloth tolerance based on separation from background */
+            autoCfg.tolerance = autoTuneClothTolerance(prof, bgManager.bgWorkData, blob.indices, bgManager.envConfig.tolerance);
+            lockClothProfile(prof);
+            transitionTo(ST.CLOTH_TIMER);
+          }
         }
       }
     } else {
       clothStableStart = 0;
+      clothPrevCentroid = null;
     }
   }
 
@@ -584,7 +624,7 @@ function processFrame(now) {
 
     const status = countdown.update(now, clothCoverage >= 0.7);
     if (status.status === "cancelled") {
-      voice.speak("Cloth removed. Bring the cloth back into your hand.", { force: true });
+      voice.speak("Cloak removed. Bring your cloak back into view.", { force: true });
       transitionTo(ST.WAIT_CLOTH);
     } else if (status.status === "completed") {
       triggerFlash();
