@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d1014">
+<meta name="color-scheme" content="dark light">
+<meta name="description" content="Veilcast — Fully automatic voice-guided Harry Potter-style optical invisibility cloak running in your browser.">
+<title>Veilcast — Automatic Invisibility Cloak</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/src/styles/style.css">
+</head>
+<body>
+<a class="skip-link" href="#mainContent">Skip to workspace</a>
+
+<header class="navbar">
+  <a href="#studio" class="nav-brand" id="navBrandLink">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M12 3L4 9l8 12 8-12-8-6z"/>
+      <path d="M4 9h16"/>
+      <circle cx="12" cy="11" r="2"/>
+    </svg>
+    <span class="nav-brand-name">Veilcast</span>
+    <span class="nav-tag">Auto Cloak</span>
+  </a>
+
+  <nav class="nav-links" aria-label="Primary">
+    <button type="button" class="nav-link" id="navStudio" aria-current="page">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="2" y="5" width="14" height="14" rx="2"/><path d="M16 10l6-3v10l-6-3"/>
+      </svg>
+      <span>Studio</span>
+    </button>
+    <button type="button" class="nav-link" id="navPipeline">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M4 6h16M4 12h10M4 18h6"/>
+      </svg>
+      <span>How It Works</span>
+    </button>
+  </nav>
+
+  <div class="nav-utils">
+    <div class="status-pill" id="navStatusPill" data-tone="idle" aria-live="polite">
+      <span class="status-dot" aria-hidden="true"></span>
+      <span class="status-pill-text" id="navStatusText">Starting…</span>
+    </div>
+    <button type="button" class="icon-btn" id="voiceToggleBtn" aria-pressed="true" aria-label="Toggle voice guidance" title="Voice guidance on">
+      <svg id="voiceIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
+      </svg>
+    </button>
+    <button type="button" class="icon-btn" id="themeToggleBtn" aria-label="Toggle color theme" title="Toggle theme">
+      <svg id="themeIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/>
+      </svg>
+    </button>
+  </div>
+</header>
+
+<main id="mainContent" class="page-shell">
+
+  <!-- =========================================================
+       PAGE 1: AUTOMATIC STUDIO
+       ========================================================= -->
+  <section id="pageStudio" aria-label="Automatic Optical Cloak Studio">
+    <div class="studio-grid">
+
+      <!-- Left: Camera Viewport -->
+      <article class="card stage-card">
+        <div class="stage-toolbar">
+          <div class="stage-title-group">
+            <h1>Live Optical Feed</h1>
+            <span class="mono" id="stageResLabel" style="font-size:11px;color:var(--text-muted)">Auto-Starting</span>
+          </div>
+          <div class="stage-actions">
+            <button type="button" class="btn btn-secondary btn-sm" id="maskDebugBtn" disabled aria-pressed="false" title="View cloth detection mask (D)">
+              <span>Mask View</span>
+            </button>
+            <button type="button" class="btn btn-secondary btn-sm" id="pauseIllusionBtn" disabled title="Pause or resume invisibility (Space)">
+              <span id="pauseIllusionLabel">Pause Cloak</span>
+            </button>
+            <button type="button" class="btn btn-secondary btn-sm" id="snapBtn" disabled title="Save snapshot (S)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+              <span>Snap</span>
+            </button>
+            <button type="button" class="btn btn-secondary btn-sm" id="recBtn" disabled title="Record video">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/></svg>
+              <span id="recBtnLabel">Rec</span>
+            </button>
+            <button type="button" class="btn btn-secondary btn-sm" id="fsBtn" disabled title="Fullscreen (F)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="stage-region" id="stageRegion">
+          <div id="stage">
+            <video id="video" playsinline muted autoplay aria-hidden="true"></video>
+            <canvas id="display" aria-label="Live webcam and invisibility cloak preview"></canvas>
+
+            <div class="stage-hud-top" id="stageHud" hidden>
+              <div class="hud-group">
+                <span class="hud-badge" id="hudStageBadge">STAGE 01</span>
+                <span class="hud-badge" id="hudCoverageBadge">0.0% cloak</span>
+              </div>
+              <div class="hud-group">
+                <button type="button" class="hud-badge accent" id="voiceUnlockBtn" hidden>Tap to Enable Voice</button>
+                <span class="hud-badge" id="hudEnvBadge">Auto-Tuning…</span>
+              </div>
+            </div>
+
+            <div id="ringWrap" hidden>
+              <div class="ring-panel">
+                <div class="ring-svg-box">
+                  <svg id="ring" viewBox="0 0 100 100" aria-hidden="true">
+                    <circle class="track" cx="50" cy="50" r="44"/>
+                    <circle class="prog" id="ringProg" cx="50" cy="50" r="44"/>
+                  </svg>
+                  <div id="ringLabel">3</div>
+                </div>
+                <div class="ring-sub" id="ringSub">Activating Cloak</div>
+              </div>
+            </div>
+
+            <div class="stage-banner-bottom" id="stageBanner" hidden>
+              <div>
+                <strong id="bannerTitle">Scanning environment</strong>
+                <span id="bannerDesc" style="display:block">Leave the screen empty to scan background…</span>
+              </div>
+              <span class="mono" id="bannerTimerTag" style="font-size:11px;color:#d4a853">AUTO</span>
+            </div>
+
+            <div id="flash" aria-hidden="true"></div>
+            <div id="debugHud" hidden></div>
+          </div>
+
+          <!-- Empty / Stopped State -->
+          <div class="stage-state" id="emptyState" hidden>
+            <div class="state-box">
+              <div class="state-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 3L4 9l8 12 8-12-8-6z"/><circle cx="12" cy="11" r="2"/>
+                </svg>
+              </div>
+              <div>
+                <div class="eyebrow">Automatic Voice-Guided Cloak</div>
+                <h2 class="display-title" style="margin-top:4px">Camera Standby</h2>
+                <p style="margin-top:6px">Click below to start your camera. Veilcast will automatically guide you by voice through background scan, body scan, and cloth invisibility.</p>
+              </div>
+              <div>
+                <button type="button" class="btn btn-primary" id="startCameraBtn">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+                  <span>Start Automatic Cloak</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Loading State -->
+          <div class="stage-state" id="loadingState">
+            <div class="state-box">
+              <div class="state-icon" aria-hidden="true"><div class="spinner"></div></div>
+              <div>
+                <div class="eyebrow">Starting Automatically</div>
+                <h2 style="margin-top:4px" id="loadingTitle">Connecting to camera</h2>
+                <p style="margin-top:6px" id="loadingDesc">Allow webcam permission when prompted. All vision processing runs locally in your browser.</p>
+              </div>
+            </div>
+          </div>
+
+          <!-- Error / Permission Denied State -->
+          <div class="stage-state" id="errorState" hidden role="alert">
+            <div class="state-box">
+              <div class="state-icon err" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>
+                </svg>
+              </div>
+              <div>
+                <div class="eyebrow" style="color:var(--status-err)">Camera Unavailable</div>
+                <h2 style="margin-top:4px" id="errorTitle">Permission required</h2>
+                <p style="margin-top:6px" id="errorDesc">Allow camera access in your browser settings, then click Retry Camera.</p>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button type="button" class="btn btn-primary" id="retryCameraBtn">Retry Camera</button>
+                <button type="button" class="btn btn-secondary" id="resetFromErrBtn">Standby</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </article>
+
+      <!-- Right: Streamlined Automatic Inspector -->
+      <aside class="inspector" aria-label="Automatic Status and Memory">
+
+        <section class="card panel-section">
+          <div class="panel-head">
+            <h2>Automatic Flow</h2>
+            <span class="mono" id="pipelineStateTag" style="font-size:11px;color:var(--text-muted)">LOADING</span>
+          </div>
+
+          <div class="pipeline-steps">
+            <div class="p-step" id="pStep1" data-status="pending">
+              <div class="p-num">01</div>
+              <div class="p-meta">
+                <strong>Empty Background</strong>
+                <span id="pStep1Desc">Voice asks to leave screen if detected</span>
+              </div>
+              <span class="p-tag" id="pStep1Tag">Pending</span>
+            </div>
+
+            <div class="p-step" id="pStep2" data-status="pending">
+              <div class="p-num">02</div>
+              <div class="p-meta">
+                <strong>Body &amp; Clothes Scan</strong>
+                <span id="pStep2Desc">Voice invites you onto screen</span>
+              </div>
+              <span class="p-tag" id="pStep2Tag">Pending</span>
+            </div>
+
+            <div class="p-step" id="pStep3" data-status="pending">
+              <div class="p-num">03</div>
+              <div class="p-meta">
+                <strong>Cloth Detect &amp; 3s Cloak</strong>
+                <span id="pStep3Desc">Voice asks for cloth, then 3s timer</span>
+              </div>
+              <span class="p-tag" id="pStep3Tag">Pending</span>
+            </div>
+          </div>
+
+          <div class="stage-status-box">
+            <div class="status-row">
+              <strong id="meterLabel">Readiness Signal</strong>
+              <span class="mono" id="meterValue" style="font-size:11px;color:var(--text-secondary)">0%</span>
+            </div>
+            <div class="meter-bar" id="meterBar"><span></span></div>
+            <div class="status-row" style="font-size:11.5px;color:var(--text-muted);padding-top:2px">
+              <span>Environment Auto-Config</span>
+              <span class="mono" id="envProfileLabel" style="color:var(--text-secondary)">Analyzing…</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- Temporary Cache Preview -->
+        <section class="card panel-section">
+          <div class="panel-head">
+            <h2>Temporary Cache</h2>
+            <span class="mono" id="fpsBadge" style="font-size:11px;color:var(--text-muted)">—</span>
+          </div>
+          <div class="cache-grid">
+            <div class="cache-slot">
+              <div class="cache-thumb">
+                <canvas id="bgThumbCanvas" width="120" height="90" hidden aria-label="Cached empty background"></canvas>
+                <svg id="bgThumbEmpty" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+              </div>
+              <div class="cache-label"><span>Room BG</span><em id="bgCacheStatus">Empty</em></div>
+            </div>
+
+            <div class="cache-slot">
+              <div class="cache-thumb">
+                <canvas id="userThumbCanvas" width="120" height="90" hidden aria-label="Scanned person and clothing"></canvas>
+                <svg id="userThumbEmpty" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+              </div>
+              <div class="cache-label"><span>Body/Wear</span><em id="userCacheStatus">Empty</em></div>
+            </div>
+
+            <div class="cache-slot">
+              <div class="cache-thumb">
+                <div class="cache-swatch" id="clothSwatch" hidden>LOCKED</div>
+                <svg id="clothThumbEmpty" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 2L4 7l3 13h10l3-13-8-5z"/></svg>
+              </div>
+              <div class="cache-label"><span>Cloth Key</span><em id="clothCacheStatus">Auto</em></div>
+            </div>
+          </div>
+
+          <div class="actions-grid" style="margin-top:4px">
+            <button type="button" class="btn btn-secondary btn-sm" id="restartAutoBtn" disabled>Restart Auto-Scan</button>
+            <button type="button" class="btn btn-danger btn-sm" id="stopCamBtn" disabled>Stop Camera</button>
+          </div>
+        </section>
+
+      </aside>
+    </div>
+  </section>
+
+  <!-- =========================================================
+       PAGE 2: HOW IT WORKS
+       ========================================================= -->
+  <section id="pagePipeline" hidden aria-label="How the Automatic Cloak Works">
+    <div class="page-header">
+      <div>
+        <div class="eyebrow">Autonomous Optical Pipeline</div>
+        <h1 class="display-title">Zero-Config Voice-Guided Cloak</h1>
+        <p>Veilcast runs entirely in browser memory using WebRTC, HTML5 Canvas, Web Speech API, and local MediaPipe segmentation models—calibrating itself to your room's brightness, sensor noise, and cloth contrast automatically.</p>
+      </div>
+      <button type="button" class="btn btn-primary" id="goStudioFromDocs">Open Studio</button>
+    </div>
+
+    <div class="grid-3">
+      <article class="card doc-card">
+        <div class="doc-card-head">
+          <div class="doc-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></svg></div>
+          <span class="eyebrow">Step 01</span>
+        </div>
+        <h3>Auto Background &amp; Room Calibration</h3>
+        <p>If someone is visible when the site opens, Veilcast speaks to ask you to leave the screen. Once empty, it caches 16 averaged frames and measures room brightness and camera grain to tune thresholds automatically.</p>
+      </article>
+
+      <article class="card doc-card">
+        <div class="doc-card-head">
+          <div class="doc-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></div>
+          <span class="eyebrow">Step 02</span>
+        </div>
+        <h3>Voice-Prompted Body Scan</h3>
+        <p>Veilcast speaks to invite you back onto the screen, uses MediaPipe person segmentation to isolate your silhouette, and stores your body and clothing palette in temporary memory.</p>
+      </article>
+
+      <article class="card doc-card">
+        <div class="doc-card-head">
+          <div class="doc-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg></div>
+          <span class="eyebrow">Step 03</span>
+        </div>
+        <h3>Cloth Detection &amp; 3s Invisibility</h3>
+        <p>Finally, Veilcast asks you to bring a cloth into your hand. It isolates the new cloth outside your scanned outfit, runs a 3-second countdown, and replaces covered body parts and your head with the cached background.</p>
+      </article>
+    </div>
+  </section>
+
+</main>
+
+<div id="toasts" aria-live="polite"></div>
+<div id="srStatus" class="sr-only" aria-live="polite"></div>
+
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>
