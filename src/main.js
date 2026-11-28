@@ -108,6 +108,7 @@ const autoCfg = {
 
 let clothProfile = null;
 let bgStableStart = 0;
+let bgStaticSince = 0;
 let bgPersonAlertAt = 0;
 let userStableStart = 0;
 let userCaptureCount = 0;
@@ -269,6 +270,7 @@ function transitionTo(next) {
 
   if (next === ST.SCAN_BG || next === ST.SCAN_BG_CAPTURING) {
     bgStableStart = 0;
+    bgStaticSince = 0;
     bgPersonAlertAt = 0;
     countdown.cancel();
     el.hudStageBadge.textContent = "STAGE 01 · SCAN BG";
@@ -379,9 +381,12 @@ async function startAutomaticSession() {
     mlBootTime = performance.now();
     if (!segmentation.ready && !segmentation.loading) {
       el.hudEnvBadge.textContent = "Loading Vision…";
-      // Use multiclass model: gives face-skin, body-skin, hair and clothes masks
-      // so skinHairMask correctly covers exposed arms/neck/face (not just person silhouette)
-      segmentation.init("multiclass").then(ok => {
+      const isMobileDevice = window.innerWidth <= 900 || ((navigator.maxTouchPoints || 0) > 0 && window.innerWidth <= 1024);
+      const preferredModel = isMobileDevice ? "landscape" : "multiclass";
+      segmentation.init(preferredModel).then(async ok => {
+        if (!ok && preferredModel !== "landscape") {
+          ok = await segmentation.init("landscape");
+        }
         el.hudEnvBadge.textContent = ok ? bgManager.envConfig.profileLabel : "Pixel Auto-Mode";
       });
     } else {
@@ -477,11 +482,14 @@ function processFrame(now) {
   if (state === ST.SCAN_BG) {
     const mlGrace = segmentation.loading && (now - mlBootTime < 2200);
     const cov = segmentation.ready ? segmentation.personCoverage : 0;
-    // Ignore tiny background/furniture false positives (<6.5%); also allow static-room lock
-    // if frame is completely still for 3.2s even with modest furniture segmentation noise.
-    const strongPerson = segmentation.ready ? (cov >= 0.14 || (cov >= 0.065 && lastMotion >= 0.008)) : lastMotion >= 0.018;
     const steady = lastMotion < 0.016;
-    const staticFallbackReady = steady && bgStableStart > 0 && (now - bgStableStart >= 3200);
+    if (!mlGrace && steady) {
+      if (bgStaticSince === 0) bgStaticSince = now;
+    } else {
+      bgStaticSince = 0;
+    }
+    const staticFallbackReady = bgStaticSince > 0 && (now - bgStaticSince >= 3200);
+    const strongPerson = segmentation.ready ? (cov >= 0.14 || (cov >= 0.065 && lastMotion >= 0.008)) : lastMotion >= 0.018;
     const personDetected = strongPerson && !staticFallbackReady;
 
     if (!mlGrace && personDetected) {
@@ -496,7 +504,7 @@ function processFrame(now) {
       }
     } else if (!mlGrace && steady) {
       if (bgStableStart === 0) bgStableStart = now;
-      const lockMs = cov >= 0.065 ? 2400 : 850;
+      const lockMs = cov >= 0.065 ? 1600 : 850;
       const p = clamp((now - bgStableStart) / lockMs, 0, 1);
       el.bannerTitle.textContent = "Screen clear — locking background";
       setMeter("Empty Room Lock", p * 100, p > 0.75 ? "ok" : "accent");
@@ -633,7 +641,7 @@ function processFrame(now) {
 
   /* ---- Stage 3b: Automatic 3-Second Countdown ---- */
   else if (state === ST.CLOTH_TIMER) {
-    clothCoverage = buildClothMask(workData, clothProfile, b.fgMask, b.skinHairMask, b.binaryMask, w, h, autoCfg.tolerance);
+    clothCoverage = buildClothMask(workData, clothProfile, b.fgMask, b.skinHairMask, b.binaryMask, w, h, autoCfg.tolerance, userProfile, b);
     refineClothMask(b, w, h, autoCfg.grow, autoCfg.softness);
 
     const status = countdown.update(now, clothCoverage >= 0.7);
@@ -654,7 +662,7 @@ function processFrame(now) {
 
   /* ---- Stage 3c: Real-Time Invisibility Cloak ---- */
   else if (state === ST.INVISIBLE) {
-    clothCoverage = buildClothMask(workData, clothProfile, b.fgMask, b.skinHairMask, b.binaryMask, w, h, autoCfg.tolerance);
+    clothCoverage = buildClothMask(workData, clothProfile, b.fgMask, b.skinHairMask, b.binaryMask, w, h, autoCfg.tolerance, userProfile, b);
     refineClothMask(b, w, h, autoCfg.grow, autoCfg.softness);
     el.hudCoverageBadge.textContent = clothCoverage.toFixed(1) + "% cloak";
     setMeter("Cloak Area Covered", clamp(clothCoverage * 2.5, 0, 100), "ok");

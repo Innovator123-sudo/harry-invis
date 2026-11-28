@@ -246,7 +246,7 @@ export function autoTuneClothTolerance(clothProfile, bgWorkData, indices, baseTo
   return clamp(baseTolerance, 0.82, 1.18);
 }
 
-export function buildClothMask(workData, clothProfile, fgMask, skinHairMask, binaryMask, w, h, tolerance) {
+export function buildClothMask(workData, clothProfile, fgMask, skinHairMask, binaryMask, w, h, tolerance, userProfile = null, buffers = null) {
   if (!clothProfile) {
     binaryMask.fill(0);
     return 0;
@@ -291,8 +291,6 @@ export function buildClothMask(workData, clothProfile, fgMask, skinHairMask, bin
       //     In the red/orange hue zone (H≤32° or H≥328°), cloth and skin share the same hue.
       //     Key distinction: red cloth has very low green channel (G/R < 0.38),
       //     while skin always has G/R > 0.44 regardless of lighting or tone.
-      //     (From color analysis: cloth_dark G/R=0.07, cloth_mid=0.07, skin_lips=0.58, skin_hand=0.59)
-      //     Also applies to orange/coral range (cloth vs skin separation by G/R ratio).
       if (clothProfile.h <= 32 || clothProfile.h >= 328) {
         const gToR = r > 10 ? g / r : 1.0;
         if (gToR > 0.42) { binaryMask[i] = 0; continue; }
@@ -320,6 +318,37 @@ export function buildClothMask(workData, clothProfile, fgMask, skinHairMask, bin
       }
     }
   }
+
+  // --- Pass 2: Absorb secondary colors / patterns on the cloth (e.g. yellowish-pink flowers) ---
+  // Any foreground pixel directly bordering the core cloth mask that does NOT belong to
+  // the user's scanned body/clothes (userProfile) and is NOT bare skin is part of the cloth.
+  if (hits > 0 && buffers && buffers.morphA && buffers.morphB && userProfile && userProfile.ready) {
+    const { morphA, morphB } = buffers;
+    for (let step = 0; step < 2; step++) {
+      // Dilate binaryMask by 3px into morphA to inspect neighboring cloth pixels
+      dilate3(binaryMask, morphA, w, h);
+      dilate3(morphA, morphB, w, h);
+      dilate3(morphB, morphA, w, h);
+
+      let added = 0;
+      for (let i = 0, o = 0; i < n; i++, o += 4) {
+        if (binaryMask[i] === 255 || morphA[i] !== 255) continue;
+        if (fgMask[i] !== 255) continue;
+        if (skinHairMask && skinHairMask[i] > 128) continue;
+
+        const r = data[o], g = data[o + 1], b = data[o + 2];
+        const hsv = rgbToHsv(r, g, b);
+        if (isBareSkIn(hsv)) continue;
+        if (userProfile.matchesUser(hsv)) continue;
+
+        binaryMask[i] = 255;
+        hits++;
+        added++;
+      }
+      if (added === 0) break;
+    }
+  }
+
   return (hits * 100) / n;
 }
 
@@ -327,10 +356,14 @@ export function refineClothMask(buffers, w, h, grow, softness) {
   const n = w * h;
   const { binaryMask, morphA, morphB, maskSoft, maskPrev, finalAlpha, blurTmpF, maskPixels, visitedBuf, stackBuf, compBuf } = buffers;
 
-  erode3(binaryMask, morphA, w, h);
+  // Close small gaps/patterns first so multi-color flowers on the cloth seal cleanly
+  dilate3(binaryMask, morphA, w, h);
+  fillSmallHoles(morphA, w, h, Math.max(20, Math.round(n * 0.08)), visitedBuf, stackBuf, compBuf);
+  erode3(morphA, morphB, w, h);
+  erode3(morphB, morphA, w, h);
   let src = morphA, dst = morphB;
-  removeSmallComponents(src, w, h, Math.max(8, Math.round(n * 0.0015)), visitedBuf, stackBuf, compBuf);
-  fillSmallHoles(src, w, h, Math.max(20, Math.round(n * 0.035)), visitedBuf, stackBuf, compBuf);
+  removeSmallComponents(src, w, h, Math.max(8, Math.round(n * 0.002)), visitedBuf, stackBuf, compBuf);
+  fillSmallHoles(src, w, h, Math.max(20, Math.round(n * 0.06)), visitedBuf, stackBuf, compBuf);
 
   const passes = 1 + grow;
   for (let p = 0; p < passes; p++) {
