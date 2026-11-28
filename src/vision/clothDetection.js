@@ -157,12 +157,20 @@ export function findLargestBlob(mask, w, h, minPixels, visitedBuf, stackBuf, com
 }
 
 /**
- * Returns true if the HSV pixel falls in the skin hue range.
- * Skin: hues 0-32° and 330-360°, with enough saturation & brightness.
+ * Returns true if the pixel is likely bare skin (not a colored cloth).
+ * Key insight: skin has MODERATE saturation (0.18–0.50).
+ * A bright cloth (red, blue, green, etc.) always has S > 0.55.
+ * So we only exclude skin-hue pixels whose saturation is LOW (< 0.50).
  */
-function isSkinHue(hsv) {
-  if (hsv.s < 0.18 || hsv.v < 0.22) return false;
-  return hsv.h <= 32 || hsv.h >= 330;
+function isBareSkIn(hsv) {
+  // Not in skin hue zone at all → safe
+  if (!(hsv.h <= 28 || hsv.h >= 335)) return false;
+  // Dark or desaturated → not skin
+  if (hsv.v < 0.20) return false;
+  // HIGH saturation → bright colored cloth (red, crimson, etc.) — do NOT exclude
+  if (hsv.s >= 0.50) return false;
+  // Low-to-medium saturation in skin hue zone → genuine bare skin
+  return hsv.s >= 0.15;
 }
 
 export function detectNovelClothBlob(workData, fgMask, skinHairMask, userProfile, buffers, w, h) {
@@ -170,33 +178,33 @@ export function detectNovelClothBlob(workData, fgMask, skinHairMask, userProfile
   const n = w * h;
   const { novelMask, morphA, morphB, visitedBuf, stackBuf, compBuf } = buffers;
 
-  // HEAD-ZONE exclusion: top 25% of frame
-  const headZoneRows = Math.round(h * 0.25);
+  // Exclude only the very top strip (face/forehead) — 15% of frame
+  const headZoneRows = Math.round(h * 0.15);
 
   for (let i = 0, o = 0; i < n; i++, o += 4) {
-    // Exclude background pixels
     if (fgMask[i] !== 255) { novelMask[i] = 0; continue; }
-    // Exclude MediaPipe-detected skin/hair
+    // Exclude MediaPipe-detected skin/hair pixels
     if (skinHairMask && skinHairMask[i] > 135) { novelMask[i] = 0; continue; }
-    // Exclude head zone (top 25%) — cloak is held in hands, not on the head during detection
+    // Exclude very top strip (face area)
     const row = (i / w) | 0;
     if (row < headZoneRows) { novelMask[i] = 0; continue; }
     const r = data[o], g = data[o + 1], b = data[o + 2];
     const hsv = rgbToHsv(r, g, b);
-    // Exclude skin hue range — never key on bare skin
-    if (isSkinHue(hsv)) { novelMask[i] = 0; continue; }
+    // Exclude low-saturation skin-tone pixels (bare skin, not brightly-colored cloth)
+    if (isBareSkIn(hsv)) { novelMask[i] = 0; continue; }
     novelMask[i] = userProfile.matchesUser(hsv) ? 0 : 255;
   }
 
   erode3(novelMask, morphA, w, h);
   dilate3(morphA, morphB, w, h);
 
-  // Fix 2: raise minimum blob area — require at least 4% of work pixels
-  const minPixels = Math.max(80, Math.round(n * 0.04));
+  // Require at least 3% of work pixels — strict enough to block skin patches,
+  // permissive enough to catch a cloth partially in frame
+  const minPixels = Math.max(60, Math.round(n * 0.03));
   const blob = findLargestBlob(morphB, w, h, minPixels, visitedBuf, stackBuf, compBuf);
 
-  // Fix 1 (spatial): reject blob if its centroid is in the top 40% of frame
-  // (a held cloak must appear in the lower 60% of the frame at detection time)
+  // Spatial guard: reject blob whose centroid is in the very top 30% of frame only.
+  // (A large cloth covering the full frame passes; it has centroid near center.)
   if (blob.count > 0 && blob.indices) {
     let sumRow = 0;
     const step = Math.max(1, Math.floor(blob.indices.length / 120));
@@ -205,21 +213,9 @@ export function detectNovelClothBlob(workData, fgMask, skinHairMask, userProfile
       sumRow += (blob.indices[k] / w) | 0;
       samples++;
     }
-    const centroidRow = sumRow / samples;
-    const centroidFrac = centroidRow / h;
-    // Reject if centroid is in top 40% — user just standing there, not holding cloth
-    if (centroidFrac < 0.40) {
-      return { count: 0, indices: null };
-    }
-    // Reject if blob spans > 70% frame width uniformly (more likely a torso/background, not a held object)
-    let minCol = w, maxCol = 0;
-    for (let k = 0; k < blob.indices.length; k += step) {
-      const col = blob.indices[k] % w;
-      if (col < minCol) minCol = col;
-      if (col > maxCol) maxCol = col;
-    }
-    const colSpanFrac = (maxCol - minCol) / w;
-    if (colSpanFrac > 0.72) {
+    const centroidFrac = (sumRow / samples) / h;
+    // Only reject if the blob is entirely at the very top (face/head only)
+    if (centroidFrac < 0.30) {
       return { count: 0, indices: null };
     }
   }

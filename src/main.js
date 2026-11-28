@@ -591,11 +591,12 @@ function processFrame(now) {
       if (now - clothStableStart >= 1200) {
         const prof = sampleRegionProfile(workData, blob.indices, "auto");
         if (prof) {
-          // Fix 5: reject if the sampled color is in the skin hue range
+          // Fix 5: reject only if the sampled color is low-saturation skin tone
+          // (bare skin has S < 0.50; a bright red/colored cloth has S >= 0.50)
           const isSkinProfile = (
             prof.mode === "CHROMA" &&
-            ((prof.h <= 32 || prof.h >= 330)) &&
-            prof.sMin < 0.35
+            ((prof.h <= 28 || prof.h >= 335)) &&
+            prof.sMin < 0.25
           );
           if (isSkinProfile) {
             // Looks like skin — reset and warn user
