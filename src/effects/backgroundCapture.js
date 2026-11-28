@@ -1,7 +1,4 @@
-/**
- * Automatic empty-background scanner, room environment analyzer,
- * and ephemeral session cache manager.
- */
+
 import { clamp } from "../vision/colorCalibration.js";
 
 export const BG_CAPTURE_FRAMES = 16;
@@ -25,7 +22,6 @@ export class BackgroundCaptureManager {
     this._noiseAccum = 0;
     this._noiseSamples = 0;
 
-    /* Auto-calibrated environment settings */
     this.envConfig = {
       meanLuma: 128,
       sensorNoise: 2.5,
@@ -152,6 +148,91 @@ export class BackgroundCaptureManager {
     }
 
     return { done: false, progress: this.captureCount / BG_CAPTURE_FRAMES };
+  }
+
+  /**
+   * Adapts cached background safely to room lighting or empty-area changes while INVISIBLE.
+   * Crucially, pixels occluded by the person or cloak are NEVER overwritten from live video —
+   * they only scale by the measured room lighting ratio so neither person nor cloth leaks into BG.
+   */
+  adaptSafeStep(videoEl, layerCanvas, layerCtx, mirrored, protectWorkMask, workW, workH) {
+    if (!this.meta.bgReady || !this.bgImageData || !this.bgWorkData) return false;
+
+    layerCtx.save();
+    layerCtx.setTransform(1, 0, 0, 1, 0, 0);
+    if (mirrored) {
+      layerCtx.translate(this.dispW, 0);
+      layerCtx.scale(-1, 1);
+    }
+    layerCtx.drawImage(videoEl, 0, 0, this.dispW, this.dispH);
+    layerCtx.restore();
+
+    const curDisp = layerCtx.getImageData(0, 0, this.dispW, this.dispH).data;
+    const bgDisp = this.bgImageData.data;
+
+    // 1. Estimate per-channel room lighting shift ratio ONLY over clear non-person pixels
+    let sumCurR = 0, sumCurG = 0, sumCurB = 0;
+    let sumBgR = 0, sumBgG = 0, sumBgB = 0;
+    let clearDispCount = 0;
+    const step = 4; // downsample display grid for fast gain estimate
+
+    for (let dy = 0; dy < this.dispH; dy += step) {
+      const wy = Math.min(workH - 1, ((dy * workH) / this.dispH) | 0);
+      const wRow = wy * workW;
+      const dRow = dy * this.dispW;
+      for (let dx = 0; dx < this.dispW; dx += step) {
+        const wx = Math.min(workW - 1, ((dx * workW) / this.dispW) | 0);
+        if (protectWorkMask[wRow + wx] !== 0) continue;
+        const o = (dRow + dx) * 4;
+        sumCurR += curDisp[o]; sumCurG += curDisp[o + 1]; sumCurB += curDisp[o + 2];
+        sumBgR += bgDisp[o]; sumBgG += bgDisp[o + 1]; sumBgB += bgDisp[o + 2];
+        clearDispCount++;
+      }
+    }
+
+    const totalSampled = Math.ceil(this.dispH / step) * Math.ceil(this.dispW / step);
+    if (clearDispCount < totalSampled * 0.18 || clearDispCount < 80) return false;
+
+    const reg = 12 * clearDispCount;
+    const gainR = clamp((sumCurR + reg) / (sumBgR + reg), 0.55, 1.85);
+    const gainG = clamp((sumCurG + reg) / (sumBgG + reg), 0.55, 1.85);
+    const gainB = clamp((sumCurB + reg) / (sumBgB + reg), 0.55, 1.85);
+
+    const alpha = 0.35;
+    const scaleStepR = 1 + (gainR - 1) * alpha;
+    const scaleStepG = 1 + (gainG - 1) * alpha;
+    const scaleStepB = 1 + (gainB - 1) * alpha;
+
+    // 2. Blend un-occluded background pixels toward live frame, and apply lighting scale ONLY
+    //    to occluded pixels so person & cloak stay cleanly absent from cached background.
+    let lumaSum = 0;
+    const totalPx = this.dispW * this.dispH;
+    for (let dy = 0; dy < this.dispH; dy++) {
+      const wy = Math.min(workH - 1, ((dy * workH) / this.dispH) | 0);
+      const wRow = wy * workW;
+      const dRow = dy * this.dispW;
+      for (let dx = 0; dx < this.dispW; dx++) {
+        const wx = Math.min(workW - 1, ((dx * workW) / this.dispW) | 0);
+        const o = (dRow + dx) * 4;
+        if (protectWorkMask[wRow + wx] === 0) {
+          bgDisp[o]     = clamp(Math.round(bgDisp[o]     + (curDisp[o]     - bgDisp[o])     * alpha), 0, 255);
+          bgDisp[o + 1] = clamp(Math.round(bgDisp[o + 1] + (curDisp[o + 1] - bgDisp[o + 1]) * alpha), 0, 255);
+          bgDisp[o + 2] = clamp(Math.round(bgDisp[o + 2] + (curDisp[o + 2] - bgDisp[o + 2]) * alpha), 0, 255);
+        } else {
+          bgDisp[o]     = clamp(Math.round(bgDisp[o]     * scaleStepR), 0, 255);
+          bgDisp[o + 1] = clamp(Math.round(bgDisp[o + 1] * scaleStepG), 0, 255);
+          bgDisp[o + 2] = clamp(Math.round(bgDisp[o + 2] * scaleStepB), 0, 255);
+        }
+        lumaSum += 0.299 * bgDisp[o] + 0.587 * bgDisp[o + 1] + 0.114 * bgDisp[o + 2];
+      }
+    }
+
+    this.bgCtx.putImageData(this.bgImageData, 0, 0);
+    this.bgWorkCtx.drawImage(this.bgCanvas, 0, 0, this.workW, this.workH);
+    this.bgWorkData = this.bgWorkCtx.getImageData(0, 0, this.workW, this.workH);
+    this.envConfig.meanLuma = lumaSum / totalPx;
+    this.meta.bgTime = Date.now();
+    return true;
   }
 
   persistMeta() {

@@ -1,28 +1,79 @@
-/**
- * Foreground background-subtraction, novel cloth-in-hand detection,
- * environment-adaptive cloth tuning, dual HSV + YCbCr cloth keying,
- * and morphological mask refinement.
- */
+
 import { clamp, hueDist, rgbToHsv, rgbToYCbCr } from "./colorCalibration.js";
 
-export function computeForegroundMask(workData, bgWorkData, fgMaskOut, workW, workH, meanThresh = 20, maxThresh = 30) {
+const _gainSamples = new Float32Array(360);
+
+
+function estimateGlobalExposureGain(cur, bg, n, personMask) {
+  const step = Math.max(1, (n / 340) | 0);
+  let count = 0;
+  for (let i = 0; i < n && count < _gainSamples.length; i += step) {
+    if (personMask && personMask[i] >= 55) continue;
+    const o = i * 4;
+    const br = bg[o], bgc = bg[o + 1], bb = bg[o + 2];
+    const cr = cur[o], cg = cur[o + 1], cb = cur[o + 2];
+    const k = (cr + cg + cb + 36) / (br + bgc + bb + 36);
+    if (k < 0.55 || k > 1.75) continue;
+    const res = Math.abs(cr - ((br + 12) * k - 12))
+              + Math.abs(cg - ((bgc + 12) * k - 12))
+              + Math.abs(cb - ((bb + 12) * k - 12));
+    if (res < 36) {
+      _gainSamples[count++] = k;
+    }
+  }
+  if (count < 24) return 1.0;
+  const sub = _gainSamples.subarray(0, count);
+  sub.sort();
+  return clamp(sub[count >> 1], 0.65, 1.55);
+}
+
+export function computeForegroundMask(workData, bgWorkData, fgMaskOut, workW, workH, meanThresh = 20, maxThresh = 30, personMask = null) {
   const cur = workData.data;
   const bg = bgWorkData.data;
   const n = workW * workH;
+  const gain = estimateGlobalExposureGain(cur, bg, n, personMask);
+  const resMeanThresh = meanThresh * 0.72;
+  const resMaxThresh = maxThresh * 0.78;
   let hits = 0;
 
   for (let i = 0, o = 0; i < n; i++, o += 4) {
-    const dr = Math.abs(cur[o] - bg[o]);
-    const dg = Math.abs(cur[o + 1] - bg[o + 1]);
-    const db = Math.abs(cur[o + 2] - bg[o + 2]);
+    const cr = cur[o], cg = cur[o + 1], cb = cur[o + 2];
+    const br = bg[o], bgc = bg[o + 1], bb = bg[o + 2];
+
+    // Compare against globally exposure-compensated background
+    const sr = clamp(br * gain, 0, 255);
+    const sg = clamp(bgc * gain, 0, 255);
+    const sb = clamp(bb * gain, 0, 255);
+
+    const dr = Math.abs(cr - sr);
+    const dg = Math.abs(cg - sg);
+    const db = Math.abs(cb - sb);
     const meanD = (dr + dg + db) * 0.3333;
     const maxD = dr > dg ? (dr > db ? dr : db) : (dg > db ? dg : db);
-    if (meanD > meanThresh || maxD > maxThresh) {
-      fgMaskOut[i] = 255;
-      hits++;
-    } else {
+
+    if (meanD <= meanThresh && maxD <= maxThresh) {
       fgMaskOut[i] = 0;
+      continue;
     }
+
+    // Per-pixel shadow / illumination invariance: reject wall shadows or local AE flicker
+    // where RGB channel ratios stay identical to the background pixel.
+    const k = (cr + cg + cb + 36) / (br + bgc + bb + 36);
+    if (k >= 0.48 && k <= 1.72) {
+      const rr = Math.abs(cr - ((br + 12) * k - 12));
+      const rg = Math.abs(cg - ((bgc + 12) * k - 12));
+      const rb = Math.abs(cb - ((bb + 12) * k - 12));
+      const resMean = (rr + rg + rb) * 0.3333;
+      const resMax = rr > rg ? (rr > rb ? rr : rb) : (rg > rb ? rg : rb);
+      const lumJump = Math.abs(0.299 * (cr - sr) + 0.587 * (cg - sg) + 0.114 * (cb - sb));
+      if (lumJump < 58 && resMean < resMeanThresh && resMax < resMaxThresh) {
+        fgMaskOut[i] = 0;
+        continue;
+      }
+    }
+
+    fgMaskOut[i] = 255;
+    hits++;
   }
   return hits / n;
 }
@@ -184,7 +235,7 @@ export function detectNovelClothBlob(workData, fgMask, skinHairMask, userProfile
   for (let i = 0, o = 0; i < n; i++, o += 4) {
     if (fgMask[i] !== 255) { novelMask[i] = 0; continue; }
     // Exclude MediaPipe-detected skin/hair pixels
-    if (skinHairMask && skinHairMask[i] > 135) { novelMask[i] = 0; continue; }
+    if (skinHairMask && skinHairMask[i] > 125) { novelMask[i] = 0; continue; }
     // Exclude very top strip (face area)
     const row = (i / w) | 0;
     if (row < headZoneRows) { novelMask[i] = 0; continue; }
@@ -195,12 +246,15 @@ export function detectNovelClothBlob(workData, fgMask, skinHairMask, userProfile
     novelMask[i] = userProfile.matchesUser(hsv) ? 0 : 255;
   }
 
+  // 2x erode + 2x dilate opening removes thin edge halos around hair/hat/jacket
+  // while keeping solid newly-held cloth intact.
   erode3(novelMask, morphA, w, h);
+  erode3(morphA, morphB, w, h);
+  dilate3(morphB, morphA, w, h);
   dilate3(morphA, morphB, w, h);
 
-  // Require at least 3% of work pixels — strict enough to block skin patches,
-  // permissive enough to catch a cloth partially in frame
-  const minPixels = Math.max(60, Math.round(n * 0.03));
+  // Require at least 4% of work pixels so random jacket folds or wall edges don't lock
+  const minPixels = Math.max(80, Math.round(n * 0.04));
   const blob = findLargestBlob(morphB, w, h, minPixels, visitedBuf, stackBuf, compBuf);
 
   // Spatial guard: reject blob whose centroid is in the very top 30% of frame only.
@@ -221,6 +275,37 @@ export function detectNovelClothBlob(workData, fgMask, skinHairMask, userProfile
   }
 
   return blob;
+}
+
+/**
+ * Measures average chrominance and RGB separation between candidate cloth pixels
+ * and the cached room background behind them, rejecting exposure/wall false locks.
+ */
+export function measureBgColorSeparation(workData, bgWorkData, indices) {
+  if (!bgWorkData || !indices || !indices.length) {
+    return { avgCbCrDist: 999, avgRgbDist: 999, avgLumaDiff: 999 };
+  }
+  const cur = workData.data;
+  const bg = bgWorkData.data;
+  const step = Math.max(1, Math.floor(indices.length / 100));
+  let cbCrSum = 0, rgbSum = 0, lumaSum = 0, samples = 0;
+  for (let k = 0; k < indices.length; k += step) {
+    const o = indices[k] * 4;
+    const cr = cur[o], cg = cur[o + 1], cb = cur[o + 2];
+    const br = bg[o], bgc = bg[o + 1], bb = bg[o + 2];
+    const cYcc = rgbToYCbCr(cr, cg, cb);
+    const bYcc = rgbToYCbCr(br, bgc, bb);
+    cbCrSum += Math.hypot(cYcc.cb - bYcc.cb, cYcc.cr - bYcc.cr);
+    rgbSum += Math.hypot(cr - br, cg - bgc, cb - bb);
+    lumaSum += Math.abs(cYcc.y - bYcc.y);
+    samples++;
+  }
+  if (!samples) return { avgCbCrDist: 999, avgRgbDist: 999, avgLumaDiff: 999 };
+  return {
+    avgCbCrDist: cbCrSum / samples,
+    avgRgbDist: rgbSum / samples,
+    avgLumaDiff: lumaSum / samples
+  };
 }
 
 /**
@@ -271,26 +356,30 @@ export function buildClothMask(workData, clothProfile, fgMask, skinHairMask, bin
       const hsvMatch = hd <= ht && hsv.s >= sMin && hsv.v >= vMin;
 
       let yccMatch = false;
-      if (!hsvMatch && hsv.v >= 0.07) {
+      if (!hsvMatch && hsv.v >= 0.09 && hd <= ht * 1.4 && hsv.s >= sMin * 0.85) {
         const ycc = rgbToYCbCr(r, g, b);
         const cDist = Math.hypot(ycc.cb - clothProfile.cb, ycc.cr - clothProfile.cr);
-        if (cDist <= cbCrTol && hsv.s >= sMin * 0.7) yccMatch = true;
+        const yDist = Math.abs(ycc.y - clothProfile.y);
+        if (cDist <= cbCrTol && yDist <= clothProfile.yTol * tolerance) yccMatch = true;
       }
 
       if (!(hsvMatch || yccMatch)) { binaryMask[i] = 0; continue; }
 
+      // Protect scanned user appearance (beanie, jacket, outfit) unless the pixel is a
+      // strong core match to the locked cloak color.
+      if (userProfile && userProfile.ready && userProfile.matchesUser(hsv)) {
+        const strongCoreMatch = hd <= ht * 0.65 && hsv.s >= Math.max(0.32, sMin * 1.15);
+        if (!strongCoreMatch) { binaryMask[i] = 0; continue; }
+      }
+
       // --- Gate 2: MediaPipe says this is bare skin → exclude UNLESS the cloth
       //     is tightly matched (the cloth must physically be covering the skin).
-      //     "Tight" = hue within half tolerance AND saturation well above skin range.
-      if (skinHairMask && skinHairMask[i] > 128) {
-        const clothCovering = hd <= ht * 0.55 && hsv.s >= sMin * 1.4;
+      if (skinHairMask && skinHairMask[i] > 120) {
+        const clothCovering = hd <= ht * 0.5 && hsv.s >= Math.max(0.40, sMin * 1.35);
         if (!clothCovering) { binaryMask[i] = 0; continue; }
       }
 
       // --- Gate 3: Pure-color skin discriminator (works even without MediaPipe skin mask).
-      //     In the red/orange hue zone (H≤32° or H≥328°), cloth and skin share the same hue.
-      //     Key distinction: red cloth has very low green channel (G/R < 0.38),
-      //     while skin always has G/R > 0.44 regardless of lighting or tone.
       if (clothProfile.h <= 32 || clothProfile.h >= 328) {
         const gToR = r > 10 ? g / r : 1.0;
         if (gToR > 0.42) { binaryMask[i] = 0; continue; }
@@ -303,14 +392,22 @@ export function buildClothMask(workData, clothProfile, fgMask, skinHairMask, bin
     const cbCrTol = clothProfile.cbCrTol * tolerance;
     const yTol = clothProfile.yTol * tolerance;
     for (let i = 0, o = 0; i < n; i++, o += 4) {
-      if (fgMask[i] !== 255 || (skinHairMask && skinHairMask[i] > 140)) {
+      if (fgMask[i] !== 255 || (skinHairMask && skinHairMask[i] > 130)) {
         binaryMask[i] = 0;
         continue;
       }
-      const ycc = rgbToYCbCr(data[o], data[o + 1], data[o + 2]);
+      const r = data[o], g = data[o + 1], b = data[o + 2];
+      const hsv = rgbToHsv(r, g, b);
+      if (isBareSkIn(hsv)) { binaryMask[i] = 0; continue; }
+      const ycc = rgbToYCbCr(r, g, b);
       const cDist = Math.hypot(ycc.cb - clothProfile.cb, ycc.cr - clothProfile.cr);
       const yDist = Math.abs(ycc.y - clothProfile.y);
       if (cDist <= cbCrTol && yDist <= yTol) {
+        if (userProfile && userProfile.ready && userProfile.matchesUser(hsv) &&
+            !(cDist <= cbCrTol * 0.65 && yDist <= yTol * 0.65)) {
+          binaryMask[i] = 0;
+          continue;
+        }
         binaryMask[i] = 255;
         hits++;
       } else {
@@ -362,7 +459,7 @@ export function refineClothMask(buffers, w, h, grow, softness) {
   erode3(morphA, morphB, w, h);
   erode3(morphB, morphA, w, h);
   let src = morphA, dst = morphB;
-  removeSmallComponents(src, w, h, Math.max(8, Math.round(n * 0.002)), visitedBuf, stackBuf, compBuf);
+  removeSmallComponents(src, w, h, Math.max(18, Math.round(n * 0.0055)), visitedBuf, stackBuf, compBuf);
   fillSmallHoles(src, w, h, Math.max(20, Math.round(n * 0.06)), visitedBuf, stackBuf, compBuf);
 
   const passes = 1 + grow;

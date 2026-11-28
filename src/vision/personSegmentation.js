@@ -1,8 +1,4 @@
-/**
- * Local MediaPipe Tasks Vision ImageSegmenter wrapper.
- * Supports Selfie Segmenter Landscape (default light model) and
- * optional Selfie Multiclass 256x256 (hair, skin, clothes, accessories).
- */
+
 import { FilesetResolver, ImageSegmenter } from "@mediapipe/tasks-vision";
 import { clamp } from "./colorCalibration.js";
 
@@ -45,6 +41,7 @@ export class PersonSegmentationEngine {
     this.timestampMs = 0;
     this.lastDurationMs = 0;
     this.personCoverage = 0;
+    this.skinCoverage = 0;
   }
 
   async init(modelKey = "landscape", onStatus = null) {
@@ -131,9 +128,21 @@ export class PersonSegmentationEngine {
     if (!this.ready || !this.segmenter) return false;
     const t0 = performance.now();
 
+    // Letterbox-fit into ML_INPUT_SIZE x ML_INPUT_SIZE so 9:16 portrait mobile feeds
+    // aren't squashed 1.78x into 1:1 (which distorts room geometry into fake people).
+    const vw = videoEl.videoWidth || ML_INPUT_SIZE;
+    const vh = videoEl.videoHeight || ML_INPUT_SIZE;
+    const fitScale = Math.min(ML_INPUT_SIZE / vw, ML_INPUT_SIZE / vh);
+    const drawW = vw * fitScale;
+    const drawH = vh * fitScale;
+    const padX = (ML_INPUT_SIZE - drawW) * 0.5;
+    const padY = (ML_INPUT_SIZE - drawH) * 0.5;
+
     this.mlCtx.save();
     this.mlCtx.setTransform(1, 0, 0, 1, 0, 0);
-    this.mlCtx.drawImage(videoEl, 0, 0, ML_INPUT_SIZE, ML_INPUT_SIZE);
+    this.mlCtx.fillStyle = "#000";
+    this.mlCtx.fillRect(0, 0, ML_INPUT_SIZE, ML_INPUT_SIZE);
+    this.mlCtx.drawImage(videoEl, padX, padY, drawW, drawH);
     this.mlCtx.restore();
 
     this.timestampMs = Math.max(this.timestampMs + 1, Math.round(now));
@@ -150,7 +159,7 @@ export class PersonSegmentationEngine {
         invertPrimary = false;
       } else if (this.bgMaskIndex >= 0 && masks[this.bgMaskIndex]) {
         primaryArr = masks[this.bgMaskIndex].getAsFloat32Array();
-        invertPrimary = true; // landscape model: background confidence inverted = person
+        invertPrimary = true; // background confidence inverted = person
       } else if (masks.length >= 2) {
         primaryArr = masks[0].getAsFloat32Array();
         invertPrimary = true;
@@ -158,8 +167,8 @@ export class PersonSegmentationEngine {
         primaryArr = masks[0].getAsFloat32Array();
         invertPrimary = false;
       }
-      // Landscape model outputs background→inverted, so it's noisier; require higher confidence
-      const personThresh = invertPrimary ? 185 : 155; // 185 = 72.5%, 155 = 60.8%
+      // Landscape model is noisier than multiclass (1-class vs 6-class), so require higher confidence
+      const personThresh = (this.modelKey === "landscape" || invertPrimary) ? 198 : 155;
 
       const hairArr = this.hairMaskIndex >= 0 && masks[this.hairMaskIndex] ? masks[this.hairMaskIndex].getAsFloat32Array() : null;
       const faceArr = this.faceMaskIndex >= 0 && masks[this.faceMaskIndex] ? masks[this.faceMaskIndex].getAsFloat32Array() : null;
@@ -168,9 +177,10 @@ export class PersonSegmentationEngine {
 
       const mw = ML_INPUT_SIZE, mh = ML_INPUT_SIZE;
       let pHits = 0;
+      let sHits = 0;
 
       for (let y = 0; y < workH; y++) {
-        const sy = ((y + 0.5) / workH) * mh - 0.5;
+        const sy = padY + ((y + 0.5) / workH) * drawH - 0.5;
         const y0 = clamp(Math.floor(sy), 0, mh - 1);
         const y1 = Math.min(y0 + 1, mh - 1);
         const fy = clamp(sy - y0, 0, 1);
@@ -178,7 +188,7 @@ export class PersonSegmentationEngine {
 
         for (let x = 0; x < workW; x++) {
           const nx = mirrored ? 1 - (x + 0.5) / workW : (x + 0.5) / workW;
-          const sx = nx * mw - 0.5;
+          const sx = padX + nx * drawW - 0.5;
           const x0 = clamp(Math.floor(sx), 0, mw - 1);
           const x1 = Math.min(x0 + 1, mw - 1);
           const fx = clamp(sx - x0, 0, 1);
@@ -190,17 +200,16 @@ export class PersonSegmentationEngine {
           const pProb = invertPrimary ? 1 - pRaw : pRaw;
           const pv = clamp(Math.round(pProb * 255), 0, 255);
           personMaskOut[row + x] = pv;
-          // Landscape model (invertPrimary) is noisier → require higher confidence (185 vs 155)
           if (pv > personThresh) pHits++;
 
           if (skinHairMaskOut) {
             if (hairArr || faceArr || bodySkinArr) {
               const hp = hairArr ? (hairArr[i00] * w00 + hairArr[i10] * w10 + hairArr[i01] * w01 + hairArr[i11] * w11) : 0;
               const fp = faceArr ? (faceArr[i00] * w00 + faceArr[i10] * w10 + faceArr[i01] * w01 + faceArr[i11] * w11) : 0;
-              // bodySkin covers exposed arms, neck, chest — prevents bare skin from
-              // being masked as cloak even when it color-matches the cloth profile
               const bp = bodySkinArr ? (bodySkinArr[i00] * w00 + bodySkinArr[i10] * w10 + bodySkinArr[i01] * w01 + bodySkinArr[i11] * w11) : 0;
-              skinHairMaskOut[row + x] = clamp(Math.round(Math.max(hp, fp, bp) * 255), 0, 255);
+              const sv = clamp(Math.round(Math.max(hp, fp, bp) * 255), 0, 255);
+              skinHairMaskOut[row + x] = sv;
+              if (sv > 128) sHits++;
             } else {
               skinHairMaskOut[row + x] = 0;
             }
@@ -217,7 +226,9 @@ export class PersonSegmentationEngine {
         }
       }
 
-      this.personCoverage = pHits / (workW * workH);
+      const total = workW * workH;
+      this.personCoverage = pHits / total;
+      this.skinCoverage = sHits / total;
       return true;
     } catch (err) {
       return false;

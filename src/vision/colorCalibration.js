@@ -135,14 +135,16 @@ export function sampleRegionProfile(imageData, indices, sourceName = "sampled") 
       source: sourceName,
       name: `Hue ${Math.round(meanH)}°`,
       h: meanH,
-      hTol: clamp(stdDeg * 2.3 + 12, 18, 42),
-      sMin: clamp(medS * 0.42, 0.15, 0.52),
-      vMin: clamp(medV * 0.24, 0.08, 0.28),
+      hTol: clamp(stdDeg * 1.9 + 10, 14, 30),
+      sMin: clamp(medS * 0.52, 0.18, 0.55),
+      vMin: clamp(medV * 0.28, 0.08, 0.30),
+      medS,
+      medV,
       y: meanY,
       cb: meanCb,
       cr: meanCr,
-      cbCrTol: clamp(meanCbCrDist * 2.8 + 14, 18, 44),
-      yTol: 60,
+      cbCrTol: clamp(meanCbCrDist * 2.1 + 10, 14, 30),
+      yTol: 56,
       hex
     };
   }
@@ -152,11 +154,13 @@ export function sampleRegionProfile(imageData, indices, sourceName = "sampled") 
     source: sourceName,
     name: "Neutral Cloth",
     h: 0, hTol: 360, sMin: 0, vMin: 0,
+    medS,
+    medV,
     y: meanY,
     cb: meanCb,
     cr: meanCr,
-    cbCrTol: clamp(meanCbCrDist * 2.5 + 14, 16, 36),
-    yTol: 54,
+    cbCrTol: clamp(meanCbCrDist * 2.0 + 12, 14, 28),
+    yTol: 48,
     hex
   };
 }
@@ -182,7 +186,9 @@ export class UserAppearanceProfile {
     let hits = 0;
 
     for (let i = 0, o = 0; i < n; i++, o += 4) {
-      const isUser = useMlMask ? (personMask[i] > 105 || fgMask[i] === 255) : (fgMask[i] === 255);
+      // Strictly sample the ML-detected person when ML is active so room/exposure shifts
+      // outside the person never contaminate the user appearance profile.
+      const isUser = useMlMask ? (personMask[i] > 115) : (fgMask[i] === 255);
       if (!isUser) continue;
       hits++;
       const hsv = rgbToHsv(data[o], data[o + 1], data[o + 2]);
@@ -202,12 +208,14 @@ export class UserAppearanceProfile {
       for (let sb = 0; sb < S_BINS; sb++) {
         for (let vb = 0; vb < V_BINS; vb++) {
           const idx = (hb * S_BINS + sb) * V_BINS + vb;
-          let acc = raw[idx] * 0.6;
+          let acc = raw[idx] * 0.52;
           const hPrev = (hb - 1 + H_BINS) % H_BINS;
           const hNext = (hb + 1) % H_BINS;
-          acc += (raw[(hPrev * S_BINS + sb) * V_BINS + vb] + raw[(hNext * S_BINS + sb) * V_BINS + vb]) * 0.15;
-          if (sb > 0) acc += raw[(hb * S_BINS + (sb - 1)) * V_BINS + vb] * 0.05;
-          if (sb < S_BINS - 1) acc += raw[(hb * S_BINS + (sb + 1)) * V_BINS + vb] * 0.05;
+          acc += (raw[(hPrev * S_BINS + sb) * V_BINS + vb] + raw[(hNext * S_BINS + sb) * V_BINS + vb]) * 0.12;
+          if (sb > 0) acc += raw[(hb * S_BINS + (sb - 1)) * V_BINS + vb] * 0.06;
+          if (sb < S_BINS - 1) acc += raw[(hb * S_BINS + (sb + 1)) * V_BINS + vb] * 0.06;
+          if (vb > 0) acc += raw[(hb * S_BINS + sb) * V_BINS + (vb - 1)] * 0.06;
+          if (vb < V_BINS - 1) acc += raw[(hb * S_BINS + sb) * V_BINS + (vb + 1)] * 0.06;
           this.chromaHist[idx] = acc * inv;
         }
       }
@@ -223,10 +231,12 @@ export class UserAppearanceProfile {
     if (bin < 0) {
       const gi = -bin - 1;
       const gScore = this.grayHist[gi] +
-        (gi > 0 ? this.grayHist[gi - 1] * 0.5 : 0) +
-        (gi < GRAY_BINS - 1 ? this.grayHist[gi + 1] * 0.5 : 0);
-      return gScore > 0.012;
+        (gi > 0 ? this.grayHist[gi - 1] * 0.55 : 0) +
+        (gi < GRAY_BINS - 1 ? this.grayHist[gi + 1] * 0.55 : 0) +
+        (gi > 1 ? this.grayHist[gi - 2] * 0.25 : 0) +
+        (gi < GRAY_BINS - 2 ? this.grayHist[gi + 2] * 0.25 : 0);
+      return gScore > 0.010;
     }
-    return this.chromaHist[bin] > 0.0022;
+    return this.chromaHist[bin] > 0.0018;
   }
 }

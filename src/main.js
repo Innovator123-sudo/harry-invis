@@ -6,12 +6,14 @@
 import { CameraManager, describeCameraError } from "./camera/camera.js";
 import { tryLockExposureAndWhiteBalance } from "./camera/cameraSettings.js";
 import { PersonSegmentationEngine } from "./vision/personSegmentation.js";
-import { UserAppearanceProfile, clamp, sampleRegionProfile } from "./vision/colorCalibration.js";
+import { UserAppearanceProfile, clamp, hueDist, sampleRegionProfile } from "./vision/colorCalibration.js";
 import {
   autoTuneClothTolerance,
   buildClothMask,
   computeForegroundMask,
   detectNovelClothBlob,
+  dilate3,
+  measureBgColorSeparation,
   refineClothMask
 } from "./vision/clothDetection.js";
 import { BackgroundCaptureManager, computeFrameMotion } from "./effects/backgroundCapture.js";
@@ -109,23 +111,26 @@ const autoCfg = {
 let clothProfile = null;
 let bgStableStart = 0;
 let bgStaticSince = 0;
+let bgNoiseStreak = 0;
+let bgPersonConfirmStart = 0;
 let bgPersonAlertAt = 0;
 let userStableStart = 0;
 let userCaptureCount = 0;
 let clothStableStart = 0;
 let clothPrevCentroid = null; // { row, col } for drift guard
 let lastMotion = 1;
+let motionEma = 1;
 let fgCoverage = 0;
 let clothCoverage = 0;
 let mlBootTime = 0;
 let smoothedPersonCoverage = 0;   // EMA-smoothed ML person coverage (mobile false-positive fix)
 
-// Auto background drift refresh (while INVISIBLE)
+// Safe background drift refresh (while INVISIBLE — never writes person pixels into BG)
 let bgDriftDetectStart = 0;
-let bgSilentCapturing = false;
-let bgSilentCaptureCount = 0;
+let bgAdaptStepsLeft = 0;
+let bgAdaptCooldown = 0;
 
-// Auto cloth profile retune (while INVISIBLE, after user moves)
+// Safe cloth profile retune (while INVISIBLE, after user moves)
 let clothMotionDetectStart = 0;
 let clothResampleCooldown = 0;
 const reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -281,7 +286,10 @@ function transitionTo(next) {
   if (next === ST.SCAN_BG || next === ST.SCAN_BG_CAPTURING) {
     bgStableStart = 0;
     bgStaticSince = 0;
+    bgNoiseStreak = 0;
+    bgPersonConfirmStart = 0;
     bgPersonAlertAt = 0;
+    motionEma = 0;
     countdown.cancel();
     el.hudStageBadge.textContent = "STAGE 01 · SCAN BG";
     el.hudStageBadge.className = "hud-badge accent";
@@ -342,8 +350,7 @@ function transitionTo(next) {
   } else if (next === ST.INVISIBLE) {
     // Reset auto-refresh state whenever we (re-)enter INVISIBLE
     bgDriftDetectStart = 0;
-    bgSilentCapturing = false;
-    bgSilentCaptureCount = 0;
+    bgAdaptStepsLeft = 0;
     clothMotionDetectStart = 0;
     el.hudStageBadge.textContent = autoCfg.bypass ? "CLOAK PAUSED" : "CLOAK ACTIVE";
     el.hudStageBadge.className = autoCfg.bypass ? "hud-badge" : "hud-badge ok";
@@ -477,12 +484,79 @@ function applyEnvironmentConfig(env) {
   el.hudEnvBadge.textContent = env.profileLabel;
 }
 
+/**
+ * Marks pixels occluded by the user or cloak (plus a ~3px safety margin) in `protectOut`
+ * so safe background adaptation never writes live person/cloak pixels into the room plate.
+ */
+function buildBackgroundProtectMask(b, w, h, mlReady) {
+  const n = w * h;
+  const { personMask, finalAlpha, binaryMask, fgMask, morphA, morphB } = b;
+  const checkFgWhenNoMl = !mlReady;
+  for (let i = 0; i < n; i++) {
+    const occl = (mlReady && personMask[i] >= 35) ||
+                 finalAlpha[i] >= 8 ||
+                 binaryMask[i] === 255 ||
+                 (checkFgWhenNoMl && fgMask[i] === 255);
+    morphA[i] = occl ? 255 : 0;
+  }
+  dilate3(morphA, morphB, w, h);
+  dilate3(morphB, morphA, w, h);
+  dilate3(morphA, morphB, w, h);
+  return morphB;
+}
+
+/** Measures mean color drift on clear (non-person, non-cloak) background pixels. */
+function measureClearBgDrift(workData, bgWorkData, protectMask, n) {
+  const cur = workData.data;
+  const bg = bgWorkData.data;
+  let driftSum = 0, clearN = 0, totalSampled = 0;
+  const step = Math.max(1, Math.round(n / 450));
+  for (let i = 0; i < n; i += step) {
+    totalSampled++;
+    if (protectMask[i] !== 0) continue;
+    const o = i * 4;
+    driftSum += Math.abs(cur[o] - bg[o]) + Math.abs(cur[o + 1] - bg[o + 1]) + Math.abs(cur[o + 2] - bg[o + 2]);
+    clearN++;
+  }
+  if (clearN < totalSampled * 0.20 || clearN < 30) return { valid: false, avgDrift: 0 };
+  return { valid: true, avgDrift: driftSum / (clearN * 3) };
+}
+
+/** Smoothly blends updated lighting stats into an existing locked clothProfile without losing its identity. */
+function blendClothProfile(cur, next, w = 0.35) {
+  const iw = 1 - w;
+  if (cur.mode === "CHROMA" && next.mode === "CHROMA") {
+    const radCur = (cur.h * Math.PI) / 180;
+    const radNext = (next.h * Math.PI) / 180;
+    let h = (Math.atan2(iw * Math.sin(radCur) + w * Math.sin(radNext), iw * Math.cos(radCur) + w * Math.cos(radNext)) * 180) / Math.PI;
+    if (h < 0) h += 360;
+    return {
+      ...cur,
+      h,
+      sMin: clamp(iw * cur.sMin + w * next.sMin, 0.18, 0.55),
+      vMin: clamp(iw * cur.vMin + w * next.vMin, 0.08, 0.30),
+      y: iw * cur.y + w * next.y,
+      cb: iw * cur.cb + w * next.cb,
+      cr: iw * cur.cr + w * next.cr,
+      hex: next.hex
+    };
+  }
+  return {
+    ...cur,
+    y: iw * cur.y + w * next.y,
+    cb: iw * cur.cb + w * next.cb,
+    cr: iw * cur.cr + w * next.cr,
+    hex: next.hex
+  };
+}
+
 function processFrame(now) {
   const workData = renderer.captureWorkFrame(el.video, autoCfg.mirror);
   const b = renderer.buffers;
   const w = renderer.workW, h = renderer.workH;
 
   lastMotion = computeFrameMotion(workData, b.prevLuma, w, h);
+  motionEma = motionEma * 0.72 + lastMotion * 0.28;
 
   if (segmentation.ready && perf.shouldRunSegmentation(now)) {
     segmentation.segment(el.video, now, w, h, autoCfg.mirror, b.personMask, b.skinHairMask, b.clothesMask);
@@ -498,7 +572,8 @@ function processFrame(now) {
   if (bgManager.meta.bgReady) {
     fgCoverage = computeForegroundMask(
       workData, bgManager.bgWorkData, b.fgMask, w, h,
-      autoCfg.fgMeanThresh, autoCfg.fgMaxThresh
+      autoCfg.fgMeanThresh, autoCfg.fgMaxThresh,
+      segmentation.ready ? b.personMask : null
     );
   } else {
     fgCoverage = 0;
@@ -507,43 +582,61 @@ function processFrame(now) {
   /* ---- Stage 1: Automatic Empty Background Scan + Voice Check ---- */
   if (state === ST.SCAN_BG) {
     const isMobile = window.innerWidth <= 900 || (navigator.maxTouchPoints || 0) > 0;
-    const mlGrace = segmentation.loading && (now - mlBootTime < (isMobile ? 5000 : 2200));
+    const mlGrace = segmentation.loading && (now - mlBootTime < (isMobile ? 5500 : 2500));
     const cov = smoothedPersonCoverage;
-    const steady = lastMotion < 0.016;
-    if (!mlGrace && steady) {
+
+    // Noise-tolerant stillness tracker: single ISO grain spikes on dim phone cameras won't wipe progress
+    if (!mlGrace && lastMotion < 0.022) {
+      bgNoiseStreak = 0;
       if (bgStaticSince === 0) bgStaticSince = now;
+    } else if (!mlGrace && lastMotion < 0.030 && bgNoiseStreak < 3) {
+      bgNoiseStreak++;
     } else {
+      bgNoiseStreak = 0;
       bgStaticSince = 0;
     }
-    const staticFallbackReady = bgStaticSince > 0 && (now - bgStaticSince >= 3200);
-    const strongPerson = segmentation.ready
-      ? (cov >= 0.20 || (cov >= 0.12 && lastMotion >= 0.015))
-      : lastMotion >= 0.025;
-    const personDetected = strongPerson && !staticFallbackReady;
 
-    if (!mlGrace && personDetected) {
-      bgStableStart = 0;
-      el.bannerTitle.textContent = "Please leave the screen";
-      el.bannerDesc.textContent = "Person detected — step out of frame so I can capture the empty background.";
-      setMeter("Waiting for Empty Screen", 12);
+    const staticFallbackReady = bgStaticSince > 0 && (now - bgStaticSince >= 2800) && motionEma < 0.020;
+    let strongPerson = false;
+    if (segmentation.ready) {
+      strongPerson = segmentation.modelKey === "multiclass"
+        ? ((cov >= 0.14 && segmentation.skinCoverage >= 0.008) || cov >= 0.28)
+        : (cov >= 0.26 || (cov >= 0.14 && motionEma >= 0.018));
+    } else {
+      strongPerson = motionEma >= 0.028;
+    }
 
-      if (bgPersonAlertAt === 0 || now - bgPersonAlertAt > 8500) {
-        bgPersonAlertAt = now;
-        voice.speak("Person detected. Please leave the screen so I can scan the empty background.", { force: true });
-      }
-    } else if (!mlGrace && steady) {
-      if (bgStableStart === 0) bgStableStart = now;
-      const lockMs = cov >= 0.065 ? 1600 : 850;
-      const p = clamp((now - bgStableStart) / lockMs, 0, 1);
-      el.bannerTitle.textContent = "Screen clear — locking background";
-      setMeter("Empty Room Lock", p * 100, p > 0.75 ? "ok" : "accent");
-      if (p >= 1) {
-        bgManager.beginCapture();
-        transitionTo(ST.SCAN_BG_CAPTURING);
+    if (!mlGrace && strongPerson && !staticFallbackReady) {
+      if (bgPersonConfirmStart === 0) bgPersonConfirmStart = now;
+      if (now - bgPersonConfirmStart >= 1000) {
+        bgStableStart = 0;
+        el.bannerTitle.textContent = "Please leave the screen";
+        el.bannerDesc.textContent = "Person detected — step out of frame so I can capture the empty background.";
+        setMeter("Waiting for Empty Screen", 12);
+
+        if (bgPersonAlertAt === 0 || now - bgPersonAlertAt > 8500) {
+          bgPersonAlertAt = now;
+          voice.speak("Person detected. Please leave the screen so I can scan the empty background.", { force: true });
+        }
+      } else {
+        setMeter("Analyzing Room", 22);
       }
     } else {
-      bgStableStart = 0;
-      setMeter("Analyzing Room", 25);
+      bgPersonConfirmStart = 0;
+      if (!mlGrace && (lastMotion < 0.022 || staticFallbackReady)) {
+        if (bgStableStart === 0) bgStableStart = now;
+        const lockMs = cov >= 0.10 ? 1500 : 850;
+        const p = clamp((now - bgStableStart) / lockMs, 0, 1);
+        el.bannerTitle.textContent = "Screen clear — locking background";
+        setMeter("Empty Room Lock", p * 100, p > 0.75 ? "ok" : "accent");
+        if (p >= 1) {
+          bgManager.beginCapture();
+          transitionTo(ST.SCAN_BG_CAPTURING);
+        }
+      } else {
+        bgStableStart = 0;
+        setMeter("Analyzing Room", 25);
+      }
     }
   } else if (state === ST.SCAN_BG_CAPTURING) {
     const res = bgManager.accumulateFrame(el.video, renderer.layerCanvas, renderer.layerCtx, autoCfg.mirror, lastMotion);
@@ -641,19 +734,27 @@ function processFrame(now) {
       if (now - clothStableStart >= 1200) {
         const prof = sampleRegionProfile(workData, blob.indices, "auto");
         if (prof) {
-          // Fix 5: reject only if the sampled color is low-saturation skin tone
-          // (bare skin has S < 0.50; a bright red/colored cloth has S >= 0.50)
           const isSkinProfile = (
             prof.mode === "CHROMA" &&
             ((prof.h <= 28 || prof.h >= 335)) &&
             prof.sMin < 0.25
           );
+          const sep = measureBgColorSeparation(workData, bgManager.bgWorkData, blob.indices);
+          // Reject blobs that share background wall/shadow color or lack real cloth contrast
+          const isBackgroundDrift =
+            (prof.mode === "CHROMA" && sep.avgCbCrDist < 15 && sep.avgLumaDiff < 42) ||
+            (prof.mode === "CHROMA" && prof.medS < 0.23 && sep.avgCbCrDist < 22) ||
+            (prof.mode === "NEUTRAL" && (sep.avgRgbDist < 38 || sep.avgLumaDiff < 42));
+
           if (isSkinProfile) {
-            // Looks like skin — reset and warn user
             clothStableStart = 0;
             clothPrevCentroid = null;
             voice.speak("That looks like skin. Please hold up a colored cloak.", { force: true });
             toast("Detected skin, not a cloak. Hold up a colored cloak.", "err");
+          } else if (isBackgroundDrift) {
+            // Looks like shadow or wall brightness drift (not a new contrasting cloth)
+            clothStableStart = 0;
+            clothPrevCentroid = null;
           } else {
             /* Automatically adapt cloth tolerance based on separation from background */
             autoCfg.tolerance = autoTuneClothTolerance(prof, bgManager.bgWorkData, blob.indices, bgManager.envConfig.tolerance);
@@ -698,80 +799,71 @@ function processFrame(now) {
 
     const n = w * h;
 
-    // ── Auto background refresh ──────────────────────────────────────────
-    // When lighting or scene changes in the background (non-cloaked region),
-    // silently re-capture a new background plate so the effect stays clean.
-    if (!autoCfg.bypass && bgManager.meta.bgReady && lastMotion < 0.012 && !bgSilentCapturing) {
-      const bgData = bgManager.bgWorkData.data;
-      const curData = workData.data;
-      let driftSum = 0, driftN = 0;
-      const step = Math.max(1, Math.round(n / 400));
-      for (let i = 0; i < n; i += step) {
-        if (b.finalAlpha[i] > 30) continue; // skip cloak area
-        const o = i * 4;
-        driftSum += Math.abs(curData[o] - bgData[o])
-                  + Math.abs(curData[o + 1] - bgData[o + 1])
-                  + Math.abs(curData[o + 2] - bgData[o + 2]);
-        driftN++;
-      }
-      const avgDrift = driftN > 0 ? driftSum / (driftN * 3) : 0;
-      if (avgDrift > 28) {
-        if (bgDriftDetectStart === 0) bgDriftDetectStart = now;
-        if (now - bgDriftDetectStart > 3500) {
-          bgSilentCapturing = true;
-          bgSilentCaptureCount = 0;
-          bgManager.beginCapture();
-          toast("Background changed — updating…", "info");
+    // ── Safe Auto Background Adaptation ──────────────────────────────────
+    // Only checks and updates guaranteed clear (non-person, non-cloak) background areas;
+    // behind the person/cloak, it only scales existing clean BG by room light ratio.
+    if (!autoCfg.bypass && bgManager.meta.bgReady && (segmentation.ready || fgCoverage < 0.06)) {
+      const protectMask = buildBackgroundProtectMask(b, w, h, segmentation.ready);
+      if (bgAdaptStepsLeft > 0) {
+        if (bgManager.adaptSafeStep(el.video, renderer.layerCanvas, renderer.layerCtx, autoCfg.mirror, protectMask, w, h)) {
+          bgAdaptStepsLeft--;
+          if (bgAdaptStepsLeft === 0) {
+            bgDriftDetectStart = 0;
+            bgAdaptCooldown = now;
+            if (clothProfile) {
+              autoCfg.tolerance = autoTuneClothTolerance(clothProfile, bgManager.bgWorkData, null, bgManager.envConfig.tolerance);
+            }
+            bgThumbCtx.drawImage(bgManager.bgCanvas, 0, 0, el.bgThumbCanvas.width, el.bgThumbCanvas.height);
+            toast("Background lighting updated.", "ok");
+          }
+        } else {
+          bgAdaptStepsLeft = 0;
         }
-      } else {
-        bgDriftDetectStart = 0;
+      } else if (motionEma < 0.015 && (now - bgAdaptCooldown > 5000)) {
+        const drift = measureClearBgDrift(workData, bgManager.bgWorkData, protectMask, n);
+        if (drift.valid && drift.avgDrift > 24) {
+          if (bgDriftDetectStart === 0) bgDriftDetectStart = now;
+          if (now - bgDriftDetectStart > 2500) {
+            bgAdaptStepsLeft = 6;
+            toast("Background changed — adapting…", "info");
+          }
+        } else {
+          bgDriftDetectStart = 0;
+        }
       }
     }
 
-    // Silent BG re-capture while staying INVISIBLE
-    if (bgSilentCapturing) {
-      const res = bgManager.accumulateFrame(el.video, renderer.layerCanvas, renderer.layerCtx, autoCfg.mirror, lastMotion);
-      bgSilentCaptureCount++;
-      if (res.done) {
-        bgSilentCapturing = false;
-        bgDriftDetectStart = 0;
-        applyEnvironmentConfig(res.envConfig);
-        if (clothProfile) {
-          autoCfg.tolerance = autoTuneClothTolerance(clothProfile, bgManager.bgWorkData, null, bgManager.envConfig.tolerance);
-        }
-        bgThumbCtx.drawImage(bgManager.bgCanvas, 0, 0, el.bgThumbCanvas.width, el.bgThumbCanvas.height);
-        toast("Background updated.", "ok");
-      }
-    }
-
-    // ── Auto cloth profile retune ────────────────────────────────────────
-    // When the user changes position or the light shifts on the cloak,
-    // detect motion → settle → re-sample cloth colour from confirmed cloak pixels.
-    if (!autoCfg.bypass && clothProfile && clothCoverage > 1.5) {
-      if (lastMotion > 0.04 && lastMotion < 0.25) {
-        // User is moving
+    // ── Safe Auto Cloth Profile Retune ───────────────────────────────────
+    // Gently blends lighting shifts from core matched cloth pixels only (never drifts onto BG or skin).
+    if (!autoCfg.bypass && clothProfile && clothCoverage > 2.0) {
+      if (lastMotion > 0.04 && lastMotion < 0.24) {
         if (clothMotionDetectStart === 0) clothMotionDetectStart = now;
       } else if (lastMotion <= 0.015 && clothMotionDetectStart > 0) {
-        // Motion just stopped — check duration and cooldown
         const motionDur = now - clothMotionDetectStart;
         const cooldownOk = now - clothResampleCooldown > 8000;
         clothMotionDetectStart = 0;
-        if (motionDur > 600 && motionDur < 8000 && cooldownOk) {
+        if (motionDur > 600 && motionDur < 6500 && cooldownOk) {
           const clothIndices = [];
           for (let i = 0; i < n; i++) {
-            if (b.finalAlpha[i] > 160 && b.fgMask[i] === 255) clothIndices.push(i);
+            if (b.binaryMask[i] === 255 && b.fgMask[i] === 255 && (!b.skinHairMask || b.skinHairMask[i] < 80)) {
+              clothIndices.push(i);
+            }
           }
-          if (clothIndices.length > 200) {
+          if (clothIndices.length > 220) {
             const newProf = sampleRegionProfile(workData, clothIndices, "auto-retune");
-            if (newProf) {
-              autoCfg.tolerance = autoTuneClothTolerance(newProf, bgManager.bgWorkData, clothIndices, bgManager.envConfig.tolerance);
-              lockClothProfile(newProf);
+            const sep = measureBgColorSeparation(workData, bgManager.bgWorkData, clothIndices);
+            const hueOk = newProf && newProf.mode === clothProfile.mode &&
+              (clothProfile.mode !== "CHROMA" || hueDist(newProf.h, clothProfile.h) <= 26);
+            if (newProf && hueOk && sep.avgCbCrDist >= 14) {
+              const blended = blendClothProfile(clothProfile, newProf, 0.35);
+              autoCfg.tolerance = autoTuneClothTolerance(blended, bgManager.bgWorkData, clothIndices, bgManager.envConfig.tolerance);
+              lockClothProfile(blended);
               clothResampleCooldown = now;
             }
           }
         }
-      } else if (lastMotion > 0.25) {
-        clothMotionDetectStart = 0; // too fast (shaking) — ignore
+      } else if (lastMotion > 0.24) {
+        clothMotionDetectStart = 0;
       }
     }
   }
