@@ -262,6 +262,9 @@ export function buildClothMask(workData, clothProfile, fgMask, skinHairMask, bin
     const cbCrTol = clothProfile.cbCrTol * tolerance;
 
     for (let i = 0, o = 0; i < n; i++, o += 4) {
+      // --- Gate 1: must be a foreground pixel (changed from background) ---
+      if (fgMask[i] !== 255) { binaryMask[i] = 0; continue; }
+
       const r = data[o], g = data[o + 1], b = data[o + 2];
       const hsv = rgbToHsv(r, g, b);
       const hd = hueDist(hsv.h, clothProfile.h);
@@ -274,12 +277,18 @@ export function buildClothMask(workData, clothProfile, fgMask, skinHairMask, bin
         if (cDist <= cbCrTol && hsv.s >= sMin * 0.7) yccMatch = true;
       }
 
-      if (hsvMatch || yccMatch) {
-        binaryMask[i] = 255;
-        hits++;
-      } else {
-        binaryMask[i] = 0;
+      if (!(hsvMatch || yccMatch)) { binaryMask[i] = 0; continue; }
+
+      // --- Gate 2: MediaPipe says this is bare skin → exclude UNLESS the cloth
+      //     is tightly matched (the cloth must physically be covering the skin).
+      //     "Tight" = hue within half tolerance AND saturation well above skin range.
+      if (skinHairMask && skinHairMask[i] > 128) {
+        const clothCovering = hd <= ht * 0.55 && hsv.s >= sMin * 1.4;
+        if (!clothCovering) { binaryMask[i] = 0; continue; }
       }
+
+      binaryMask[i] = 255;
+      hits++;
     }
   } else {
     const cbCrTol = clothProfile.cbCrTol * tolerance;
