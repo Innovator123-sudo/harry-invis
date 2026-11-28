@@ -374,7 +374,9 @@ async function startAutomaticSession() {
     mlBootTime = performance.now();
     if (!segmentation.ready && !segmentation.loading) {
       el.hudEnvBadge.textContent = "Loading Vision…";
-      segmentation.init("landscape").then(ok => {
+      // Use multiclass model: gives face-skin, body-skin, hair and clothes masks
+      // so skinHairMask correctly covers exposed arms/neck/face (not just person silhouette)
+      segmentation.init("multiclass").then(ok => {
         el.hudEnvBadge.textContent = ok ? bgManager.envConfig.profileLabel : "Pixel Auto-Mode";
       });
     } else {

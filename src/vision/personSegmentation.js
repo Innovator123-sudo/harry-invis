@@ -36,6 +36,7 @@ export class PersonSegmentationEngine {
     this.personMaskIndex = 0;
     this.hairMaskIndex = -1;
     this.faceMaskIndex = -1;
+    this.bodySkinMaskIndex = -1;
     this.clothesMaskIndex = -1;
     this.mlCanvas = document.createElement("canvas");
     this.mlCanvas.width = ML_INPUT_SIZE;
@@ -110,7 +111,10 @@ export class PersonSegmentationEngine {
     const lower = labels.map(l => String(l).toLowerCase());
     this.bgMaskIndex = lower.findIndex(l => l.includes("background"));
     this.hairMaskIndex = lower.findIndex(l => l.includes("hair"));
+    // face-skin label (index 3 in multiclass: "face-skin" or "face")
     this.faceMaskIndex = lower.findIndex(l => l.includes("face"));
+    // body-skin label (index 2 in multiclass: "body-skin")
+    this.bodySkinMaskIndex = lower.findIndex(l => l.includes("body") && l.includes("skin"));
     this.clothesMaskIndex = lower.findIndex(l => l.includes("cloth"));
 
     const explicitPerson = lower.findIndex(l => l.includes("person") || l.includes("selfie") || l.includes("foreground"));
@@ -157,6 +161,7 @@ export class PersonSegmentationEngine {
 
       const hairArr = this.hairMaskIndex >= 0 && masks[this.hairMaskIndex] ? masks[this.hairMaskIndex].getAsFloat32Array() : null;
       const faceArr = this.faceMaskIndex >= 0 && masks[this.faceMaskIndex] ? masks[this.faceMaskIndex].getAsFloat32Array() : null;
+      const bodySkinArr = this.bodySkinMaskIndex >= 0 && masks[this.bodySkinMaskIndex] ? masks[this.bodySkinMaskIndex].getAsFloat32Array() : null;
       const clothesArr = this.clothesMaskIndex >= 0 && masks[this.clothesMaskIndex] ? masks[this.clothesMaskIndex].getAsFloat32Array() : null;
 
       const mw = ML_INPUT_SIZE, mh = ML_INPUT_SIZE;
@@ -186,10 +191,13 @@ export class PersonSegmentationEngine {
           if (pv > 110) pHits++;
 
           if (skinHairMaskOut) {
-            if (hairArr || faceArr) {
+            if (hairArr || faceArr || bodySkinArr) {
               const hp = hairArr ? (hairArr[i00] * w00 + hairArr[i10] * w10 + hairArr[i01] * w01 + hairArr[i11] * w11) : 0;
               const fp = faceArr ? (faceArr[i00] * w00 + faceArr[i10] * w10 + faceArr[i01] * w01 + faceArr[i11] * w11) : 0;
-              skinHairMaskOut[row + x] = clamp(Math.round(Math.max(hp, fp) * 255), 0, 255);
+              // bodySkin covers exposed arms, neck, chest — prevents bare skin from
+              // being masked as cloak even when it color-matches the cloth profile
+              const bp = bodySkinArr ? (bodySkinArr[i00] * w00 + bodySkinArr[i10] * w10 + bodySkinArr[i01] * w01 + bodySkinArr[i11] * w11) : 0;
+              skinHairMaskOut[row + x] = clamp(Math.round(Math.max(hp, fp, bp) * 255), 0, 255);
             } else {
               skinHairMaskOut[row + x] = 0;
             }

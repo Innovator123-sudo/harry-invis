@@ -287,6 +287,17 @@ export function buildClothMask(workData, clothProfile, fgMask, skinHairMask, bin
         if (!clothCovering) { binaryMask[i] = 0; continue; }
       }
 
+      // --- Gate 3: Pure-color skin discriminator (works even without MediaPipe skin mask).
+      //     In the red/orange hue zone (H≤32° or H≥328°), cloth and skin share the same hue.
+      //     Key distinction: red cloth has very low green channel (G/R < 0.38),
+      //     while skin always has G/R > 0.44 regardless of lighting or tone.
+      //     (From color analysis: cloth_dark G/R=0.07, cloth_mid=0.07, skin_lips=0.58, skin_hand=0.59)
+      //     Also applies to orange/coral range (cloth vs skin separation by G/R ratio).
+      if (clothProfile.h <= 32 || clothProfile.h >= 328) {
+        const gToR = r > 10 ? g / r : 1.0;
+        if (gToR > 0.42) { binaryMask[i] = 0; continue; }
+      }
+
       binaryMask[i] = 255;
       hits++;
     }
