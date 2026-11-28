@@ -357,7 +357,12 @@ async function startAutomaticSession() {
   transitionTo(ST.LOADING);
 
   try {
-    const info = await camera.start({ facingMode: "user", width: 1280, height: 720 });
+    const isMobilePortrait = window.innerWidth <= 768 && window.innerHeight > window.innerWidth;
+    const info = await camera.start(
+      isMobilePortrait
+        ? { facingMode: "user", width: 720, height: 1280, aspectRatio: 9 / 16 }
+        : { facingMode: "user", width: 1280, height: 720 }
+    );
     autoCfg.mirror = info.facingMode !== "environment";
 
     perf.reset(performance.now());
@@ -827,12 +832,47 @@ function wireEvents() {
 
   el.snapBtn.addEventListener("click", takeSnapshot);
   el.recBtn.addEventListener("click", toggleRecording);
+
+  const stageCard = el.stageRegion.closest(".stage-card");
+  const toggleImmersiveFallback = forceOff => {
+    const next = forceOff ? false : !stageCard.classList.contains("is-immersive");
+    stageCard.classList.toggle("is-immersive", next);
+    document.body.classList.toggle("immersive-fs", next);
+    el.fsBtn.setAttribute("aria-pressed", String(next));
+    requestAnimationFrame(() => renderer.layoutStage(el.stageRegion));
+  };
+
   el.fsBtn.addEventListener("click", () => {
-    if (document.fullscreenElement) document.exitFullscreen();
-    else el.stageRegion.requestFullscreen?.().catch(() => toast("Fullscreen unavailable.", "err"));
+    const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+    if (fsEl) {
+      (document.exitFullscreen || document.webkitExitFullscreen)?.call(document);
+      return;
+    }
+    if (stageCard.classList.contains("is-immersive")) {
+      toggleImmersiveFallback(true);
+      return;
+    }
+    const reqFs = el.stageRegion.requestFullscreen || el.stageRegion.webkitRequestFullscreen;
+    if (typeof reqFs === "function") {
+      Promise.resolve(reqFs.call(el.stageRegion)).catch(() => toggleImmersiveFallback(false));
+    } else {
+      toggleImmersiveFallback(false);
+    }
   });
 
-  window.addEventListener("resize", () => renderer.layoutStage(el.stageRegion));
+  const onFsOrResize = () => {
+    const isNativeFs = !!(document.fullscreenElement || document.webkitFullscreenElement);
+    if (!isNativeFs && !stageCard.classList.contains("is-immersive")) {
+      el.fsBtn.setAttribute("aria-pressed", "false");
+    } else if (isNativeFs) {
+      el.fsBtn.setAttribute("aria-pressed", "true");
+    }
+    renderer.layoutStage(el.stageRegion);
+  };
+  document.addEventListener("fullscreenchange", onFsOrResize);
+  document.addEventListener("webkitfullscreenchange", onFsOrResize);
+  window.addEventListener("orientationchange", () => setTimeout(onFsOrResize, 120));
+  window.addEventListener("resize", onFsOrResize);
 
   window.addEventListener("keydown", e => {
     const k = e.key.toLowerCase();

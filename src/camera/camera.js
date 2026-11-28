@@ -91,7 +91,7 @@ export class CameraManager {
     this.onTrackEnded = null;
   }
 
-  async start({ deviceId = "", facingMode = "user", width = 1280, height = 720 } = {}) {
+  async start({ deviceId = "", facingMode = "user", width = 1280, height = 720, aspectRatio = null } = {}) {
     this.stop();
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -103,6 +103,9 @@ export class CameraManager {
       height: { ideal: height },
       frameRate: { ideal: 30 }
     };
+    if (aspectRatio) {
+      videoConstraints.aspectRatio = { ideal: aspectRatio };
+    }
     if (deviceId) {
       videoConstraints.deviceId = { exact: deviceId };
     } else {

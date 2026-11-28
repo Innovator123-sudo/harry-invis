@@ -352,23 +352,131 @@ p { margin: 0; color: var(--text-secondary); }
 .toast[data-kind="err"] { border-color: var(--status-err); color: var(--status-err); }
 .toast[data-kind="ok"] { border-color: var(--status-ok); }
 
+.stage-region:fullscreen,
+.stage-region:-webkit-full-screen {
+  width: 100vw; height: 100vh; max-height: none; aspect-ratio: auto; background: #000;
+}
+.stage-card.is-immersive {
+  position: fixed; inset: 0; z-index: 100; border-radius: 0; border: 0;
+  width: 100vw; height: 100dvh; background: #000;
+}
+.stage-card.is-immersive .stage-toolbar {
+  background: rgba(13, 16, 20, 0.92); border-bottom-color: rgba(255, 255, 255, 0.12);
+}
+.stage-card.is-immersive .stage-region {
+  flex: 1 1 auto; width: 100%; height: 100%; max-height: none; min-height: 0; aspect-ratio: auto;
+}
+body.immersive-fs { overflow: hidden; }
+
 /* ---------- Responsive ---------- */
+
+/* ---- Tablet: single column, 16:9 camera ---- */
 @media (max-width: 1040px) {
   .studio-grid { grid-template-columns: 1fr; }
-  .stage-region { max-height: 60vh; }
+  .stage-region { max-height: 62vh; aspect-ratio: 16 / 9; min-height: 280px; }
   .inspector { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
   .grid-3 { grid-template-columns: 1fr; }
 }
-@media (max-width: 680px) {
-  .navbar { padding: 0 var(--sp-3); gap: var(--sp-2); }
+
+/* ---- Mobile: full 9:16 portrait experience ---- */
+@media (max-width: 600px) {
+  /* Layout shell — stack everything vertically, tight padding */
+  .page-shell { padding: var(--sp-2); padding-bottom: 0; }
+
+  /* Navbar: compact icon-only strip */
+  .navbar {
+    height: 48px;
+    padding: 0 var(--sp-3);
+    gap: var(--sp-2);
+  }
   .nav-tag, .status-pill-text { display: none; }
-  .nav-link { padding: 0 var(--sp-2); font-size: 12.5px; }
-  .page-shell { padding: var(--sp-3); }
-  .inspector { grid-template-columns: 1fr; }
-  .stage-region { min-height: 260px; aspect-ratio: 4 / 3; }
-  .stage-banner-bottom { flex-direction: column; align-items: flex-start; }
-  #toasts { left: var(--sp-3); right: var(--sp-3); max-width: none; }
+  .nav-link { padding: 0 var(--sp-2); font-size: 12px; }
+  .nav-link span { display: none; }     /* hide text labels, keep icons */
+  .nav-brand-name { font-size: 13px; }
+  .icon-btn { width: 30px; height: 30px; }
+
+  /* Studio grid: single column, camera on top */
+  .studio-grid { grid-template-columns: 1fr; gap: var(--sp-2); }
+
+  /* Stage card fills most of the viewport in 9:16 portrait */
+  .stage-card { border-radius: var(--r-md); }
+  .stage-toolbar {
+    padding: var(--sp-2) var(--sp-3);
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    gap: var(--sp-2);
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .stage-toolbar::-webkit-scrollbar { display: none; }
+  .stage-title-group h1 { font-size: 13px; }
+  .stage-actions { gap: var(--sp-1); flex-shrink: 0; }
+  .btn-sm { min-height: 28px; padding: 0 var(--sp-2); font-size: 11px; }
+
+  /* Camera viewport: 9:16 portrait on mobile */
+  .stage-region {
+    aspect-ratio: 9 / 16;
+    min-height: 0;
+    max-height: calc(100svh - 48px - 44px - var(--sp-2));  /* svh = small viewport height, avoids browser chrome */
+    width: 100%;
+  }
+
+  /* HUD badges — smaller on mobile */
+  .hud-badge { font-size: 10px; padding: 3px 7px; }
+  .stage-banner-bottom {
+    flex-direction: column; align-items: flex-start;
+    gap: var(--sp-1);
+    padding: 8px var(--sp-3);
+    font-size: 12px;
+  }
+  .stage-banner-bottom span { font-size: 11px; }
+  #bannerTitle { font-size: 13px; }
+
+  /* Ring timer — smaller */
+  .ring-svg-box { width: 90px; height: 90px; }
+  #ring { width: 90px; height: 90px; }
+  #ringLabel { font-size: 26px; }
+
+  /* Inspector: compact single column drawer below camera */
+  .inspector { grid-template-columns: 1fr; gap: var(--sp-2); }
+  .panel-section { padding: var(--sp-3); gap: var(--sp-2); }
+
+  /* Pipeline steps: more compact */
+  .p-step { padding: 8px var(--sp-2); gap: var(--sp-2); }
+  .p-num { width: 22px; height: 22px; font-size: 10px; }
+  .p-meta strong { font-size: 12px; }
+  .p-meta span { font-size: 11px; }
+
+  /* Cache thumbnails: 3-col still but tighter */
+  .cache-grid { gap: var(--sp-1); }
+  .cache-label { font-size: 10px; }
+  .cache-label em { font-size: 9px; }
+
+  /* Actions: 2-col */
+  .actions-grid { grid-template-columns: repeat(2, 1fr); gap: var(--sp-1); }
+
+  /* Toasts: full width from bottom */
+  #toasts { left: var(--sp-2); right: var(--sp-2); bottom: var(--sp-3); max-width: none; }
+
+  /* State boxes */
+  .state-box { padding: var(--sp-4); }
+  .state-box h2 { font-size: 15px; }
+
+  /* Docs page: single col */
+  .grid-3 { grid-template-columns: 1fr; }
+  .page-header { flex-direction: column; align-items: flex-start; }
 }
+
+/* ---- Very small phones (iPhone SE etc.) ---- */
+@media (max-width: 375px) {
+  .stage-region {
+    max-height: calc(100svh - 48px - 40px);
+  }
+  .btn-sm { padding: 0 6px; font-size: 10.5px; }
+  .nav-link { display: none; }   /* hide nav links entirely, keep brand + utils */
+  .stage-toolbar { gap: 4px; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }
