@@ -463,8 +463,12 @@ function onFrame(now) {
 }
 
 function applyEnvironmentConfig(env) {
-  autoCfg.fgMeanThresh = env.fgMeanThresh;
-  autoCfg.fgMaxThresh = env.fgMaxThresh;
+  // On mobile, cameras have aggressive auto-exposure; bump fgThresholds so a global
+  // brightness shift doesn't flag the whole background as foreground.
+  const isMobile = window.innerWidth <= 900 || (navigator.maxTouchPoints || 0) > 0;
+  const threshScale = isMobile ? 1.35 : 1.0;
+  autoCfg.fgMeanThresh = env.fgMeanThresh * threshScale;
+  autoCfg.fgMaxThresh = env.fgMaxThresh * threshScale;
   autoCfg.tolerance = env.tolerance;
   autoCfg.softness = env.softness;
   autoCfg.grow = env.grow;
@@ -513,8 +517,8 @@ function processFrame(now) {
     }
     const staticFallbackReady = bgStaticSince > 0 && (now - bgStaticSince >= 3200);
     const strongPerson = segmentation.ready
-      ? (cov >= 0.16 || (cov >= 0.08 && lastMotion >= 0.012))
-      : lastMotion >= 0.022;
+      ? (cov >= 0.20 || (cov >= 0.12 && lastMotion >= 0.015))
+      : lastMotion >= 0.025;
     const personDetected = strongPerson && !staticFallbackReady;
 
     if (!mlGrace && personDetected) {

@@ -322,13 +322,13 @@ export function buildClothMask(workData, clothProfile, fgMask, skinHairMask, bin
   // --- Pass 2: Absorb secondary colors / patterns on the cloth (e.g. yellowish-pink flowers) ---
   // Any foreground pixel directly bordering the core cloth mask that does NOT belong to
   // the user's scanned body/clothes (userProfile) and is NOT bare skin is part of the cloth.
+  // IMPORTANT: only absorb pixels that are SOLIDLY in the foreground (fgMask=255 AND near
+  //            an already-confirmed cloth pixel) — never reach into true background.
   if (hits > 0 && buffers && buffers.morphA && buffers.morphB && userProfile && userProfile.ready) {
     const { morphA, morphB } = buffers;
     for (let step = 0; step < 2; step++) {
-      // Dilate binaryMask by 3px into morphA to inspect neighboring cloth pixels
+      // Dilate binaryMask by 1px only (was 3px) — prevents leaking into background
       dilate3(binaryMask, morphA, w, h);
-      dilate3(morphA, morphB, w, h);
-      dilate3(morphB, morphA, w, h);
 
       let added = 0;
       for (let i = 0, o = 0; i < n; i++, o += 4) {

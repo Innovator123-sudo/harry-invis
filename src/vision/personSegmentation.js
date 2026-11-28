@@ -150,7 +150,7 @@ export class PersonSegmentationEngine {
         invertPrimary = false;
       } else if (this.bgMaskIndex >= 0 && masks[this.bgMaskIndex]) {
         primaryArr = masks[this.bgMaskIndex].getAsFloat32Array();
-        invertPrimary = true;
+        invertPrimary = true; // landscape model: background confidence inverted = person
       } else if (masks.length >= 2) {
         primaryArr = masks[0].getAsFloat32Array();
         invertPrimary = true;
@@ -158,6 +158,8 @@ export class PersonSegmentationEngine {
         primaryArr = masks[0].getAsFloat32Array();
         invertPrimary = false;
       }
+      // Landscape model outputs background→inverted, so it's noisier; require higher confidence
+      const personThresh = invertPrimary ? 185 : 155; // 185 = 72.5%, 155 = 60.8%
 
       const hairArr = this.hairMaskIndex >= 0 && masks[this.hairMaskIndex] ? masks[this.hairMaskIndex].getAsFloat32Array() : null;
       const faceArr = this.faceMaskIndex >= 0 && masks[this.faceMaskIndex] ? masks[this.faceMaskIndex].getAsFloat32Array() : null;
@@ -188,8 +190,8 @@ export class PersonSegmentationEngine {
           const pProb = invertPrimary ? 1 - pRaw : pRaw;
           const pv = clamp(Math.round(pProb * 255), 0, 255);
           personMaskOut[row + x] = pv;
-          // Require >60% confidence (155/255) so dim-room background noise isn't counted as a person
-          if (pv > 155) pHits++;
+          // Landscape model (invertPrimary) is noisier → require higher confidence (185 vs 155)
+          if (pv > personThresh) pHits++;
 
           if (skinHairMaskOut) {
             if (hairArr || faceArr || bodySkinArr) {
