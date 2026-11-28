@@ -188,7 +188,8 @@ export class PersonSegmentationEngine {
           const pProb = invertPrimary ? 1 - pRaw : pRaw;
           const pv = clamp(Math.round(pProb * 255), 0, 255);
           personMaskOut[row + x] = pv;
-          if (pv > 110) pHits++;
+          // Require >60% confidence (155/255) so dim-room background noise isn't counted as a person
+          if (pv > 155) pHits++;
 
           if (skinHairMaskOut) {
             if (hairArr || faceArr || bodySkinArr) {

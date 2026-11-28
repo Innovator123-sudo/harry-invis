@@ -476,8 +476,13 @@ function processFrame(now) {
   /* ---- Stage 1: Automatic Empty Background Scan + Voice Check ---- */
   if (state === ST.SCAN_BG) {
     const mlGrace = segmentation.loading && (now - mlBootTime < 2200);
-    const personDetected = segmentation.ready ? segmentation.personCoverage >= 0.022 : lastMotion >= 0.018;
+    const cov = segmentation.ready ? segmentation.personCoverage : 0;
+    // Ignore tiny background/furniture false positives (<6.5%); also allow static-room lock
+    // if frame is completely still for 3.2s even with modest furniture segmentation noise.
+    const strongPerson = segmentation.ready ? (cov >= 0.14 || (cov >= 0.065 && lastMotion >= 0.008)) : lastMotion >= 0.018;
     const steady = lastMotion < 0.016;
+    const staticFallbackReady = steady && bgStableStart > 0 && (now - bgStableStart >= 3200);
+    const personDetected = strongPerson && !staticFallbackReady;
 
     if (!mlGrace && personDetected) {
       bgStableStart = 0;
@@ -489,9 +494,10 @@ function processFrame(now) {
         bgPersonAlertAt = now;
         voice.speak("Person detected. Please leave the screen so I can scan the empty background.", { force: true });
       }
-    } else if (!mlGrace && !personDetected && steady) {
+    } else if (!mlGrace && steady) {
       if (bgStableStart === 0) bgStableStart = now;
-      const p = clamp((now - bgStableStart) / 850, 0, 1);
+      const lockMs = cov >= 0.065 ? 2400 : 850;
+      const p = clamp((now - bgStableStart) / lockMs, 0, 1);
       el.bannerTitle.textContent = "Screen clear — locking background";
       setMeter("Empty Room Lock", p * 100, p > 0.75 ? "ok" : "accent");
       if (p >= 1) {
