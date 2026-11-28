@@ -90,12 +90,15 @@ export function sampleRegionProfile(imageData, indices, sourceName = "sampled") 
   let sumC = 0, sumS = 0, sumR = 0, sumG = 0, sumB = 0;
   let sumY = 0, sumCb = 0, sumCr = 0;
   let chromaCount = 0;
-  const sArr = [], vArr = [], cbArr = [], crArr = [];
+  const sArr = [], vArr = [], cbArr = [], crArr = [], rgbChromaArr = [];
 
   for (let k = 0; k < count; k++) {
     const o = indices[k] * 4;
     const r = data[o], g = data[o + 1], b = data[o + 2];
     sumR += r; sumG += g; sumB += b;
+    const maxC = r > g ? (r > b ? r : b) : (g > b ? g : b);
+    const minC = r < g ? (r < b ? r : b) : (g < b ? g : b);
+    rgbChromaArr.push(maxC - minC);
     const hsv = rgbToHsv(r, g, b);
     const ycc = rgbToYCbCr(r, g, b);
     sumY += ycc.y; sumCb += ycc.cb; sumCr += ycc.cr;
@@ -112,8 +115,10 @@ export function sampleRegionProfile(imageData, indices, sourceName = "sampled") 
 
   sArr.sort((a, b) => a - b);
   vArr.sort((a, b) => a - b);
+  rgbChromaArr.sort((a, b) => a - b);
   const medS = sArr[count >> 1];
   const medV = vArr[count >> 1];
+  const medRgbChroma = rgbChromaArr[count >> 1];
   const meanY = sumY / count, meanCb = sumCb / count, meanCr = sumCr / count;
 
   let cbCrSum = 0;
@@ -135,16 +140,18 @@ export function sampleRegionProfile(imageData, indices, sourceName = "sampled") 
       source: sourceName,
       name: `Hue ${Math.round(meanH)}°`,
       h: meanH,
-      hTol: clamp(stdDeg * 1.9 + 10, 14, 30),
-      sMin: clamp(medS * 0.52, 0.18, 0.55),
-      vMin: clamp(medV * 0.28, 0.08, 0.30),
+      hTol: clamp(stdDeg * 1.85 + 10, 14, 28),
+      sMin: clamp(medS * 0.54, 0.20, 0.56),
+      vMin: clamp(medV * 0.40, 0.14, 0.34),
+      chromaMin: clamp(Math.round(medRgbChroma * 0.32), 18, 48),
       medS,
       medV,
+      medRgbChroma,
       y: meanY,
       cb: meanCb,
       cr: meanCr,
-      cbCrTol: clamp(meanCbCrDist * 2.1 + 10, 14, 30),
-      yTol: 56,
+      cbCrTol: clamp(meanCbCrDist * 2.0 + 10, 14, 28),
+      yTol: 52,
       hex
     };
   }

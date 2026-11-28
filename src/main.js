@@ -471,15 +471,15 @@ function onFrame(now) {
 
 function applyEnvironmentConfig(env) {
   // On mobile, cameras have aggressive auto-exposure; bump fgThresholds so a global
-  // brightness shift doesn't flag the whole background as foreground.
+  // brightness shift doesn't flag the whole background as foreground, and keep edges crisp.
   const isMobile = window.innerWidth <= 900 || (navigator.maxTouchPoints || 0) > 0;
   const threshScale = isMobile ? 1.35 : 1.0;
   autoCfg.fgMeanThresh = env.fgMeanThresh * threshScale;
   autoCfg.fgMaxThresh = env.fgMaxThresh * threshScale;
-  autoCfg.tolerance = env.tolerance;
-  autoCfg.softness = env.softness;
-  autoCfg.grow = env.grow;
-  autoCfg.shimmer = env.shimmer;
+  autoCfg.tolerance = isMobile ? Math.min(env.tolerance, 1.08) : env.tolerance;
+  autoCfg.softness = isMobile ? 1 : env.softness;
+  autoCfg.grow = isMobile ? 0 : env.grow;
+  autoCfg.shimmer = isMobile ? 0.10 : env.shimmer;
   el.envProfileLabel.textContent = env.profileLabel;
   el.hudEnvBadge.textContent = env.profileLabel;
 }
@@ -535,6 +535,8 @@ function blendClothProfile(cur, next, w = 0.35) {
       h,
       sMin: clamp(iw * cur.sMin + w * next.sMin, 0.18, 0.55),
       vMin: clamp(iw * cur.vMin + w * next.vMin, 0.08, 0.30),
+      medV: next.medV != null ? (iw * (cur.medV || cur.vMin * 2.5) + w * next.medV) : cur.medV,
+      medRgbChroma: next.medRgbChroma != null ? (iw * (cur.medRgbChroma || cur.chromaMin * 3) + w * next.medRgbChroma) : cur.medRgbChroma,
       y: iw * cur.y + w * next.y,
       cb: iw * cur.cb + w * next.cb,
       cr: iw * cur.cr + w * next.cr,
@@ -819,11 +821,11 @@ function processFrame(now) {
         } else {
           bgAdaptStepsLeft = 0;
         }
-      } else if (motionEma < 0.015 && (now - bgAdaptCooldown > 5000)) {
+      } else if (motionEma < 0.010 && (now - bgAdaptCooldown > 6000)) {
         const drift = measureClearBgDrift(workData, bgManager.bgWorkData, protectMask, n);
-        if (drift.valid && drift.avgDrift > 24) {
+        if (drift.valid && drift.avgDrift > 34) {
           if (bgDriftDetectStart === 0) bgDriftDetectStart = now;
-          if (now - bgDriftDetectStart > 2500) {
+          if (now - bgDriftDetectStart > 3500) {
             bgAdaptStepsLeft = 6;
             toast("Background changed — adapting…", "info");
           }

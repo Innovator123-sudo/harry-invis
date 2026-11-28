@@ -59,14 +59,14 @@ export function computeForegroundMask(workData, bgWorkData, fgMaskOut, workW, wo
     // Per-pixel shadow / illumination invariance: reject wall shadows or local AE flicker
     // where RGB channel ratios stay identical to the background pixel.
     const k = (cr + cg + cb + 36) / (br + bgc + bb + 36);
-    if (k >= 0.48 && k <= 1.72) {
+    if (k >= 0.38 && k <= 1.72) {
       const rr = Math.abs(cr - ((br + 12) * k - 12));
       const rg = Math.abs(cg - ((bgc + 12) * k - 12));
       const rb = Math.abs(cb - ((bb + 12) * k - 12));
       const resMean = (rr + rg + rb) * 0.3333;
       const resMax = rr > rg ? (rr > rb ? rr : rb) : (rg > rb ? rg : rb);
       const lumJump = Math.abs(0.299 * (cr - sr) + 0.587 * (cg - sg) + 0.114 * (cb - sb));
-      if (lumJump < 58 && resMean < resMeanThresh && resMax < resMaxThresh) {
+      if (lumJump < 54 && resMean < resMeanThresh * 0.68 && resMax < resMaxThresh * 0.72) {
         fgMaskOut[i] = 0;
         continue;
       }
@@ -325,10 +325,10 @@ export function autoTuneClothTolerance(clothProfile, bgWorkData, indices, baseTo
     samples++;
   }
   const avgSep = samples > 0 ? minDistSum / samples : 30;
-  /* High separation: allow some extra tolerance for shadows, but cap at 1.18 to avoid over-matching skin */
-  if (avgSep > 38) return clamp(baseTolerance + 0.15, 0.9, 1.18);
-  if (avgSep < 18) return clamp(baseTolerance - 0.12, 0.82, 1.08);
-  return clamp(baseTolerance, 0.82, 1.18);
+  /* Cap at 1.14 to prevent dim surrounding shadows or skin from bleeding into the cloth key */
+  if (avgSep > 38) return clamp(baseTolerance + 0.10, 0.9, 1.14);
+  if (avgSep < 18) return clamp(baseTolerance - 0.12, 0.82, 1.06);
+  return clamp(baseTolerance, 0.82, 1.14);
 }
 
 export function buildClothMask(workData, clothProfile, fgMask, skinHairMask, binaryMask, w, h, tolerance, userProfile = null, buffers = null) {
@@ -342,8 +342,11 @@ export function buildClothMask(workData, clothProfile, fgMask, skinHairMask, bin
 
   if (clothProfile.mode === "CHROMA") {
     const ht = clothProfile.hTol * tolerance;
-    const sMin = clamp(clothProfile.sMin / Math.sqrt(tolerance), 0.12, 0.65);
-    const vMin = clothProfile.vMin;
+    const sMin = clamp(clothProfile.sMin / Math.sqrt(tolerance), 0.18, 0.65);
+    // vMin: at least 55% of cloth's own median brightness — prevents dark jacket/shadow match
+    const vMin = Math.max(0.22, (clothProfile.medV || clothProfile.vMin || 0.22) * 0.55);
+    // chromaMin: at least 38% of cloth's RGB chroma — blocks near-black achromatic pixels
+    const chromaMin = Math.max(22, Math.round((clothProfile.medRgbChroma || clothProfile.chromaMin || 22) * 0.38));
     const cbCrTol = clothProfile.cbCrTol * tolerance;
 
     for (let i = 0, o = 0; i < n; i++, o += 4) {
@@ -351,12 +354,18 @@ export function buildClothMask(workData, clothProfile, fgMask, skinHairMask, bin
       if (fgMask[i] !== 255) { binaryMask[i] = 0; continue; }
 
       const r = data[o], g = data[o + 1], b = data[o + 2];
+      const maxC = r > g ? (r > b ? r : b) : (g > b ? g : b);
+      const minC = r < g ? (r < b ? r : b) : (g < b ? g : b);
+      const chroma = maxC - minC;
+      // Reject near-black mobile shadow/noise pixels that only have high relative HSV saturation
+      if (chroma < chromaMin * 0.85) { binaryMask[i] = 0; continue; }
+
       const hsv = rgbToHsv(r, g, b);
       const hd = hueDist(hsv.h, clothProfile.h);
-      const hsvMatch = hd <= ht && hsv.s >= sMin && hsv.v >= vMin;
+      const hsvMatch = chroma >= chromaMin && hd <= ht && hsv.s >= sMin && hsv.v >= vMin;
 
       let yccMatch = false;
-      if (!hsvMatch && hsv.v >= 0.09 && hd <= ht * 1.4 && hsv.s >= sMin * 0.85) {
+      if (!hsvMatch && hsv.v >= vMin && hd <= ht * 1.35 && hsv.s >= sMin * 0.85) {
         const ycc = rgbToYCbCr(r, g, b);
         const cDist = Math.hypot(ycc.cb - clothProfile.cb, ycc.cr - clothProfile.cr);
         const yDist = Math.abs(ycc.y - clothProfile.y);
@@ -365,10 +374,16 @@ export function buildClothMask(workData, clothProfile, fgMask, skinHairMask, bin
 
       if (!(hsvMatch || yccMatch)) { binaryMask[i] = 0; continue; }
 
+      // Protect bare skin even when ML skinHairMask is unavailable (e.g. mobile landscape model)
+      if (isBareSkIn(hsv) && !(hd <= ht * 0.50 && hsv.s >= Math.max(0.50, sMin * 1.3))) {
+        binaryMask[i] = 0;
+        continue;
+      }
+
       // Protect scanned user appearance (beanie, jacket, outfit) unless the pixel is a
-      // strong core match to the locked cloak color.
+      // very tight core match to the locked cloak color (hue + saturation + chroma all tight).
       if (userProfile && userProfile.ready && userProfile.matchesUser(hsv)) {
-        const strongCoreMatch = hd <= ht * 0.65 && hsv.s >= Math.max(0.32, sMin * 1.15);
+        const strongCoreMatch = hd <= ht * 0.55 && hsv.s >= Math.max(0.38, sMin * 1.25) && chroma >= chromaMin * 1.2;
         if (!strongCoreMatch) { binaryMask[i] = 0; continue; }
       }
 
@@ -416,31 +431,40 @@ export function buildClothMask(workData, clothProfile, fgMask, skinHairMask, bin
     }
   }
 
-  // --- Pass 2: Absorb secondary colors / patterns on the cloth (e.g. yellowish-pink flowers) ---
-  // Any foreground pixel directly bordering the core cloth mask that does NOT belong to
-  // the user's scanned body/clothes (userProfile) and is NOT bare skin is part of the cloth.
-  // IMPORTANT: only absorb pixels that are SOLIDLY in the foreground (fgMask=255 AND near
-  //            an already-confirmed cloth pixel) — never reach into true background.
-  if (hits > 0 && buffers && buffers.morphA && buffers.morphB && userProfile && userProfile.ready) {
-    const { morphA, morphB } = buffers;
+  // --- Pass 2: Concave pattern absorption (flowers/embroidery inside cloth folds) ---
+  // Only fills pixels surrounded by >= 4 cloth neighbors and brighter than dark room shadows
+  // (hsv.v >= 0.18), so the outer cloth edge NEVER expands outward into surrounding black shadows.
+  if (hits > 0 && buffers && buffers.morphA && userProfile && userProfile.ready) {
+    const { morphA } = buffers;
     for (let step = 0; step < 2; step++) {
-      // Dilate binaryMask by 1px only (was 3px) — prevents leaking into background
-      dilate3(binaryMask, morphA, w, h);
-
+      morphA.set(binaryMask);
       let added = 0;
-      for (let i = 0, o = 0; i < n; i++, o += 4) {
-        if (binaryMask[i] === 255 || morphA[i] !== 255) continue;
-        if (fgMask[i] !== 255) continue;
-        if (skinHairMask && skinHairMask[i] > 128) continue;
+      for (let y = 1; y < h - 1; y++) {
+        const row = y * w;
+        for (let x = 1; x < w - 1; x++) {
+          const i = row + x;
+          if (morphA[i] === 255 || fgMask[i] !== 255) continue;
+          if (skinHairMask && skinHairMask[i] > 120) continue;
 
-        const r = data[o], g = data[o + 1], b = data[o + 2];
-        const hsv = rgbToHsv(r, g, b);
-        if (isBareSkIn(hsv)) continue;
-        if (userProfile.matchesUser(hsv)) continue;
+          let nCloth = 0;
+          if (morphA[i - 1]) nCloth++;
+          if (morphA[i + 1]) nCloth++;
+          if (morphA[i - w]) nCloth++;
+          if (morphA[i + w]) nCloth++;
+          if (morphA[i - w - 1]) nCloth++;
+          if (morphA[i - w + 1]) nCloth++;
+          if (morphA[i + w - 1]) nCloth++;
+          if (morphA[i + w + 1]) nCloth++;
+          if (nCloth < 4) continue;
 
-        binaryMask[i] = 255;
-        hits++;
-        added++;
+          const o = i * 4;
+          const hsv = rgbToHsv(data[o], data[o + 1], data[o + 2]);
+          if (hsv.v < 0.18 || isBareSkIn(hsv) || userProfile.matchesUser(hsv)) continue;
+
+          binaryMask[i] = 255;
+          hits++;
+          added++;
+        }
       }
       if (added === 0) break;
     }
@@ -453,26 +477,28 @@ export function refineClothMask(buffers, w, h, grow, softness) {
   const n = w * h;
   const { binaryMask, morphA, morphB, maskSoft, maskPrev, finalAlpha, blurTmpF, maskPixels, visitedBuf, stackBuf, compBuf } = buffers;
 
-  // Close small gaps/patterns first so multi-color flowers on the cloth seal cleanly
+  // Balanced morphological closing: seal internal patterns/flowers, then restore exact boundary.
   dilate3(binaryMask, morphA, w, h);
   fillSmallHoles(morphA, w, h, Math.max(20, Math.round(n * 0.08)), visitedBuf, stackBuf, compBuf);
   erode3(morphA, morphB, w, h);
-  erode3(morphB, morphA, w, h);
-  let src = morphA, dst = morphB;
-  removeSmallComponents(src, w, h, Math.max(18, Math.round(n * 0.0055)), visitedBuf, stackBuf, compBuf);
-  fillSmallHoles(src, w, h, Math.max(20, Math.round(n * 0.06)), visitedBuf, stackBuf, compBuf);
+  removeSmallComponents(morphB, w, h, Math.max(20, Math.round(n * 0.006)), visitedBuf, stackBuf, compBuf);
+  fillSmallHoles(morphB, w, h, Math.max(20, Math.round(n * 0.06)), visitedBuf, stackBuf, compBuf);
 
-  const passes = 1 + grow;
-  for (let p = 0; p < passes; p++) {
+  let src = morphB, dst = morphA;
+  const growPasses = Math.max(0, grow | 0);
+  for (let p = 0; p < growPasses; p++) {
     dilate3(src, dst, w, h);
     const t = src; src = dst; dst = t;
   }
-  boxBlur(src, maskSoft, blurTmpF, w, h, softness);
+  const blurR = w < 280 ? Math.min(softness, 1) : Math.min(softness, 2);
+  boxBlur(src, maskSoft, blurTmpF, w, h, blurR);
 
   for (let i = 0, o = 0; i < n; i++, o += 4) {
     const curr = maskSoft[i];
     const prev = maskPrev[i];
-    const alpha = curr >= prev ? (0.82 * curr + 0.18 * prev) : (0.55 * curr + 0.45 * prev);
+    // Slower temporal EMA: rise 0.65 (was 0.85), fall 0.45 (was 0.68)
+    // Prevents ghosting — a brief incorrect match fades quickly instead of persisting
+    const alpha = curr >= prev ? (0.65 * curr + 0.35 * prev) : (0.45 * curr + 0.55 * prev);
     const v = alpha | 0;
     maskPrev[i] = v;
     finalAlpha[i] = v;
